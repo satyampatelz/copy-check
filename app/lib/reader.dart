@@ -41,7 +41,8 @@ class HandwritingReader {
   // Read one notebook line from photo bytes.
   Future<Reading> readLine(Uint8List photoBytes) async {
     await load();
-    final input = prepareImage(photoBytes);
+    final prepared = prepareImage(photoBytes);
+    final input = prepared.input;
     final tensor = OrtValueTensor.createTensorWithDataList(input, [
       1,
       1,
@@ -56,7 +57,7 @@ class HandwritingReader {
     for (final o in outputs) {
       o?.release();
     }
-    return decodeCtc(logits);
+    return decodeCtc(logits, contentFraction: prepared.contentFraction);
   }
 
   // Read a whole notebook page: split into lines first,
@@ -77,55 +78,40 @@ class PageReading {
   const PageReading(this.line, this.reading);
 }
 
-// Photo -> model input: crop to the writing, grey, 512x48, ink = 1.
-Float32List prepareImage(Uint8List photoBytes) {
+// Photo -> model input, exactly like training (build_v6.py prep):
+// height becomes 48, width keeps the same shape (no stretching),
+// the line sits on the left of a white 512x48 page, ink = 1.
+// Stretching a short line to full 512 width made letters fat
+// and the model misread them (test page: 0/6 lines exact when
+// stretched, 6/6 exact with this shape-keeping resize).
+//
+// contentFraction = how much of the 512 width the line fills.
+// Letter positions from the model are mapped back with it, so
+// boxes land on the right place in the line strip photo.
+({Float32List input, double contentFraction}) prepareImage(
+  Uint8List photoBytes,
+) {
   var image = img.decodeImage(photoBytes);
   if (image == null) {
     throw Exception('This photo could not be opened. Try another photo.');
   }
   image = img.bakeOrientation(image);
   image = img.grayscale(image);
-  image = cropToWriting(image);
-  image = img.copyResize(image, width: 512, height: 48);
-  final out = Float32List(512 * 48);
-  var i = 0;
-  for (var y = 0; y < 48; y++) {
-    for (var x = 0; x < 512; x++) {
-      final grey = image.getPixel(x, y).r.toDouble() / 255.0;
-      out[i++] = 1.0 - grey; // ink becomes 1, paper becomes 0
-    }
-  }
-  return out;
-}
-
-// Cut away empty paper around the writing so letters stay big.
-img.Image cropToWriting(img.Image image) {
-  var minX = image.width, minY = image.height, maxX = -1, maxY = -1;
-  for (var y = 0; y < image.height; y++) {
-    for (var x = 0; x < image.width; x++) {
-      if (image.getPixel(x, y).r < 140) {
-        // dark pixel = ink
-        if (x < minX) minX = x;
-        if (y < minY) minY = y;
-        if (x > maxX) maxX = x;
-        if (y > maxY) maxY = y;
-      }
-    }
-  }
-  if (maxX < 0) return image; // blank photo, leave as it is
-  final padX = max(8, (maxX - minX) ~/ 20);
-  final padY = max(8, (maxY - minY) ~/ 4);
-  final x0 = max(0, minX - padX);
-  final y0 = max(0, minY - padY);
-  final x1 = min(image.width - 1, maxX + padX);
-  final y1 = min(image.height - 1, maxY + padY);
-  return img.copyCrop(
+  final newWidth = max(32, min(512, (image.width * 48) ~/ image.height));
+  final resized = img.copyResize(
     image,
-    x: x0,
-    y: y0,
-    width: x1 - x0 + 1,
-    height: y1 - y0 + 1,
+    width: newWidth,
+    height: 48,
+    interpolation: img.Interpolation.linear,
   );
+  final out = Float32List(512 * 48); // paper = 0 everywhere first
+  for (var y = 0; y < 48; y++) {
+    for (var x = 0; x < newWidth; x++) {
+      final grey = resized.getPixel(x, y).r.toDouble() / 255.0;
+      out[y * 512 + x] = 1.0 - grey; // ink becomes 1, paper becomes 0
+    }
+  }
+  return (input: out, contentFraction: newWidth / 512);
 }
 
 // Model output comes as nested lists [1][64][70]. Flatten to 64 rows.
@@ -139,7 +125,13 @@ List<List<double>> flattenLogits(dynamic value) {
 }
 
 // CTC greedy decode: pick best letter each step, drop blanks/repeats.
-Reading decodeCtc(List<List<double>> logits) {
+// contentFraction: the line fills only this much of the 512-wide
+// model page (see prepareImage), so a model position is divided
+// by it to get the position inside the line strip photo.
+Reading decodeCtc(
+  List<List<double>> logits, {
+  double contentFraction = 1.0,
+}) {
   final letters = <ReadLetter>[];
   var previous = 0;
   for (var t = 0; t < logits.length; t++) {
@@ -156,11 +148,24 @@ Reading decodeCtc(List<List<double>> logits) {
         sum += exp(v - top);
       }
       final confidence = exp(row[best] - top) / sum;
+      final xInStrip = ((t + 0.5) / logits.length) / contentFraction;
       letters.add(
-        ReadLetter(modelChars[best - 1], confidence, t / logits.length),
+        ReadLetter(
+          modelChars[best - 1],
+          confidence,
+          xInStrip.clamp(0.0, 1.0),
+        ),
       );
     }
     previous = best;
+  }
+  // Spaces at the start/end are not letters the child wrote.
+  // Drop them so text, letters and confidences stay in step.
+  while (letters.isNotEmpty && letters.first.char == ' ') {
+    letters.removeAt(0);
+  }
+  while (letters.isNotEmpty && letters.last.char == ' ') {
+    letters.removeLast();
   }
   return Reading(letters.map((l) => l.char).join(), letters);
 }

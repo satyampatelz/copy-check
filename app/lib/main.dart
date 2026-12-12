@@ -43,7 +43,6 @@ class CopyCheckApp extends StatelessWidget {
   }
 }
 
-
 // One line found on the page, with its own correct-text box.
 class LineState {
   final PageReading pageReading;
@@ -70,6 +69,21 @@ class _HomePageState extends State<HomePage> {
   bool busy = false;
   String? errorText;
   String? warningText;
+  // True when the pasted correct lines do not match the number
+  // of lines found on the page. Marking stays paused (reading
+  // only, no red) so lines never silently shift by one.
+  bool markingBlocked = false;
+
+  // Correct lines typed in the paste box, one per row.
+  // Empty rows at the end do not count; a blank row in the
+  // middle still counts, so later lines do not shift up.
+  List<String> get pasteRows {
+    final rows = pasteController.text.split('\n').map((r) => r.trim()).toList();
+    while (rows.isNotEmpty && rows.last.isEmpty) {
+      rows.removeLast();
+    }
+    return rows;
+  }
 
   @override
   void dispose() {
@@ -81,15 +95,30 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> pickPhoto(ImageSource source) async {
-    final photo = await ImagePicker().pickImage(source: source, maxWidth: 2400);
-    if (photo == null) return;
-    final bytes = await photo.readAsBytes();
-    setState(() {
-      photoBytes = bytes;
-      lines = [];
-      errorText = null;
-      warningText = null;
-    });
+    try {
+      final photo =
+          await ImagePicker().pickImage(source: source, maxWidth: 2400);
+      if (photo == null || !mounted) return;
+      final bytes = await photo.readAsBytes();
+      if (!mounted) return;
+      setState(() {
+        photoBytes = bytes;
+        for (final line in lines) {
+          line.controller.dispose();
+        }
+        lines = [];
+        pasteController.clear();
+        markingBlocked = false;
+        errorText = null;
+        warningText = null;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        errorText = 'Photo could not be opened. Please try again.\n'
+            'Detail: $e';
+      });
+    }
   }
 
   // Reading runs only when the big Check button is tapped.
@@ -99,10 +128,15 @@ class _HomePageState extends State<HomePage> {
     setState(() {
       busy = true;
       errorText = null;
+      for (final line in lines) {
+        line.controller.dispose();
+      }
       lines = [];
+      markingBlocked = false;
     });
     try {
       final page = await reader.readPage(bytes);
+      if (!mounted) return;
       final newLines = [for (final p in page) LineState(p)];
       setState(() {
         lines = newLines;
@@ -115,6 +149,7 @@ class _HomePageState extends State<HomePage> {
       applyPastedText();
     } catch (e, stack) {
       debugPrint('CopyCheck reading error: $e\n$stack');
+      if (!mounted) return;
       setState(() {
         busy = false;
         errorText = 'Reading failed. Please try a clear, straight photo.\n'
@@ -124,26 +159,51 @@ class _HomePageState extends State<HomePage> {
   }
 
   // Teacher pastes all correct lines at once, one per row.
+  // The rows fill the per-line boxes below, in order, so the
+  // teacher can see each correct line next to its photo line.
+  // If the counts do not match, nothing is filled and marking
+  // is paused - lines must never silently shift by one.
   void applyPastedText() {
-    final rows = pasteController.text
-        .split('\n')
-        .map((r) => r.trim())
-        .toList();
-    // Empty rows at the end do not count as typed lines.
-    while (rows.isNotEmpty && rows.last.isEmpty) {
-      rows.removeLast();
-    }
-    for (var i = 0; i < lines.length; i++) {
-      lines[i].controller.text = i < rows.length ? rows[i] : '';
-    }
-    if (lines.isNotEmpty && rows.isEmpty) {
-      warningText = 'Write correct lines first, then the app will '
-          'mark right and wrong. Right now it only shows what it read.';
-    } else if (lines.isNotEmpty && rows.length != lines.length) {
-      warningText = 'You wrote ${rows.length} correct line(s), but '
-          '${lines.length} lines were found on the page. '
-          'Write one correct line for every page line, in order.';
+    if (lines.isEmpty) return;
+    final rows = pasteRows;
+    if (rows.isEmpty) {
+      // Nothing pasted: keep any per-line text typed by hand.
+      markingBlocked = false;
+      warningText = lines.any((l) => l.hasReference)
+          ? null
+          : 'Write correct lines first, then the app will '
+              'mark right and wrong. Right now it only shows '
+              'what it read.';
+    } else if (rows.length != lines.length) {
+      markingBlocked = true;
+      warningText = 'Marking paused: you wrote ${rows.length} '
+          'correct line(s), but ${lines.length} line(s) were '
+          'found on the page. Write one correct line for every '
+          'page line, in order, top line first. Until then the '
+          'app only shows what it read - no red marks.';
     } else {
+      markingBlocked = false;
+      for (var i = 0; i < lines.length; i++) {
+        lines[i].controller.text = rows[i];
+      }
+      final blankRows = [
+        for (var i = 0; i < rows.length; i++)
+          if (rows[i].isEmpty) i + 1,
+      ];
+      warningText = blankRows.isEmpty
+          ? null
+          : 'Row ${blankRows.join(', ')} in the correct lines '
+              'is blank, so that page line is not marked. '
+              'The other lines stay in place - nothing shifted.';
+    }
+    runCheck();
+  }
+
+  // Teacher edits one line's correct text by hand, next to its
+  // photo. That is clear alignment, so marking can resume.
+  void onLineTextChanged() {
+    if (markingBlocked) {
+      markingBlocked = false;
       warningText = null;
     }
     runCheck();
@@ -153,19 +213,20 @@ class _HomePageState extends State<HomePage> {
     setState(() {
       for (final line in lines) {
         final reference = line.controller.text.trim();
-        final text = line.reading.text.trim();
-        if (reference.isEmpty) {
-          // No correct text: show reading only.
+        if (markingBlocked || reference.isEmpty) {
+          // No correct text, or counts mismatch: reading only.
           // No red boxes, no wrong count.
           line.results = [];
         } else {
           line.results = compareLetters(
             reference,
-            text,
+            line.reading.text,
             confidences: [for (final l in line.reading.letters) l.confidence],
           );
         }
-        line.maths = checkMaths(text) ?? checkMaths(reference);
+        // Maths is checked only from what the child wrote
+        // (the reading), never from the teacher's correct text.
+        line.maths = checkMaths(line.reading.text);
       }
     });
   }
@@ -190,9 +251,8 @@ class _HomePageState extends State<HomePage> {
                       icon: Icons.photo_camera_rounded,
                       label: 'Camera',
                       colors: const [brightTeal, deepTeal],
-                      onPressed: busy
-                          ? null
-                          : () => pickPhoto(ImageSource.camera),
+                      onPressed:
+                          busy ? null : () => pickPhoto(ImageSource.camera),
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -201,9 +261,8 @@ class _HomePageState extends State<HomePage> {
                       icon: Icons.photo_library_rounded,
                       label: 'Gallery',
                       colors: const [Color(0xFFE8B558), Color(0xFFB97E1E)],
-                      onPressed: busy
-                          ? null
-                          : () => pickPhoto(ImageSource.gallery),
+                      onPressed:
+                          busy ? null : () => pickPhoto(ImageSource.gallery),
                     ),
                   ),
                 ],
@@ -219,14 +278,25 @@ class _HomePageState extends State<HomePage> {
                 TextField(
                   controller: pasteController,
                   onChanged: (_) {
-                    if (lines.isNotEmpty) applyPastedText();
+                    // Rebuild so the count below stays live,
+                    // even before Check is tapped.
+                    if (lines.isNotEmpty) {
+                      applyPastedText();
+                    } else {
+                      setState(() {});
+                    }
                   },
                   maxLines: 5,
                   style: const TextStyle(fontSize: 16, color: ink),
                   decoration: correctTextDecoration(
-                    'Type the correct lines',
+                    'Type the correct lines, one per row, in order',
                     'apple mango\ncat\n12+5=17',
                   ),
+                ),
+                const SizedBox(height: 8),
+                PasteCountLine(
+                  written: pasteRows.length,
+                  found: lines.isEmpty ? null : lines.length,
                 ),
                 const SizedBox(height: 14),
                 CheckButton(
@@ -295,16 +365,14 @@ class _HomePageState extends State<HomePage> {
                   ),
                 ),
                 const SizedBox(height: 12),
-                const SizedBox(height: 4),
-                const StepTitle(number: '2', text: 'Page result'),
-                const SizedBox(height: 10),
-                PageSummary(lines: lines),
+                PageSummary(lines: lines, blocked: markingBlocked),
                 const SizedBox(height: 14),
                 for (var i = 0; i < lines.length; i++) ...[
                   LineCard(
                     number: i + 1,
                     line: lines[i],
-                    onChanged: runCheck,
+                    blocked: markingBlocked,
+                    onChanged: onLineTextChanged,
                   ),
                   const SizedBox(height: 14),
                 ],
@@ -338,13 +406,62 @@ InputDecoration correctTextDecoration(String label, String hint) {
   );
 }
 
-// Whole-page totals across every line.
-class PageSummary extends StatelessWidget {
-  final List<LineState> lines;
-  const PageSummary({super.key, required this.lines});
+// Live count under the paste box, so a mismatch is visible
+// before Check is tapped - not after wrong red marks appear.
+class PasteCountLine extends StatelessWidget {
+  final int written;
+  final int? found; // null until the page has been read
+  const PasteCountLine({super.key, required this.written, this.found});
 
   @override
   Widget build(BuildContext context) {
+    final String text;
+    final Color color;
+    if (found == null) {
+      text = written == 0
+          ? 'One correct line per row, top page line first.'
+          : 'You wrote $written correct line(s). '
+              'They must match the page lines, in order.';
+      color = ink;
+    } else if (written == found) {
+      text = 'You wrote $written correct line(s), '
+          '$found line(s) found on the page. Counts match.';
+      color = green;
+    } else {
+      text = 'You wrote $written correct line(s), but '
+          '$found line(s) were found on the page. '
+          'Marking is paused until the counts match.';
+      color = red;
+    }
+    return Text(
+      text,
+      style: TextStyle(
+        fontSize: 14.5,
+        fontWeight: FontWeight.bold,
+        color: color,
+      ),
+    );
+  }
+}
+
+// Whole-page totals across every line.
+class PageSummary extends StatelessWidget {
+  final List<LineState> lines;
+  final bool blocked;
+  const PageSummary({super.key, required this.lines, this.blocked = false});
+
+  @override
+  Widget build(BuildContext context) {
+    if (blocked) {
+      return const PaperCard(
+        child: Text(
+          'Marking paused: the correct lines do not match the '
+          'page lines yet. Fix the count above, then right and '
+          'wrong will be marked here.',
+          style: TextStyle(fontSize: 15.5, color: ink),
+        ),
+      );
+    }
     if (!lines.any((l) => l.hasReference)) {
       return const PaperCard(
         child: Text(
@@ -370,9 +487,13 @@ class PageSummary extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Text(
-            'WHOLE PAGE',
-            style: TextStyle(
+          Text(
+            lines.every((l) => l.hasReference)
+                ? 'WHOLE PAGE'
+                : 'CHECKED LINES '
+                    '(${lines.where((l) => l.hasReference).length} '
+                    'of ${lines.length})',
+            style: const TextStyle(
               fontSize: 11,
               fontWeight: FontWeight.bold,
               letterSpacing: 1.4,
@@ -391,7 +512,7 @@ class PageSummary extends StatelessWidget {
           ),
           const SizedBox(height: 10),
           const Text(
-            'Green is correct. Red box is wrong. Amber means the app '
+            'Green is correct. Red box is wrong. Yellow means the app '
             'is not sure - teacher, please see this letter.',
             style: TextStyle(fontSize: 13.5, height: 1.4, color: ink),
           ),
@@ -406,11 +527,13 @@ class PageSummary extends StatelessWidget {
 class LineCard extends StatelessWidget {
   final int number;
   final LineState line;
+  final bool blocked;
   final VoidCallback onChanged;
   const LineCard({
     super.key,
     required this.number,
     required this.line,
+    this.blocked = false,
     required this.onChanged,
   });
 
@@ -420,14 +543,40 @@ class LineCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(
-            'LINE $number',
-            style: const TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.bold,
-              letterSpacing: 1.4,
-              color: amber,
-            ),
+          Row(
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                alignment: Alignment.center,
+                decoration: const BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [brightTeal, deepTeal],
+                  ),
+                  shape: BoxShape.circle,
+                ),
+                child: Text(
+                  '$number',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontWeight: FontWeight.bold,
+                    fontSize: 17,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Text(
+                'Line $number',
+                style: const TextStyle(
+                  fontFamily: 'serif',
+                  fontSize: 21,
+                  fontWeight: FontWeight.bold,
+                  color: ink,
+                ),
+              ),
+            ],
           ),
           const SizedBox(height: 8),
           Stack(
@@ -455,7 +604,7 @@ class LineCard extends StatelessWidget {
             onChanged: (_) => onChanged(),
             style: const TextStyle(fontSize: 17, color: ink),
             decoration: correctTextDecoration(
-              'Correct text for line $number',
+              'Correct text for line $number (match photo above)',
               'For example: apple mango  or  12+5=17',
             ),
           ),
@@ -464,6 +613,7 @@ class LineCard extends StatelessWidget {
             results: line.results,
             maths: line.maths,
             hasReference: line.hasReference,
+            blocked: blocked,
           ),
         ],
       ),
@@ -478,8 +628,7 @@ class Header extends StatefulWidget {
   State<Header> createState() => _HeaderState();
 }
 
-class _HeaderState extends State<Header>
-    with SingleTickerProviderStateMixin {
+class _HeaderState extends State<Header> with SingleTickerProviderStateMixin {
   late final AnimationController _anim;
 
   @override
@@ -534,7 +683,10 @@ class _HeaderState extends State<Header>
                       const Text(
                         'NOTEBOOK PAGE CHECKING',
                         textAlign: TextAlign.center,
-                        style: TextStyle(fontSize: 12, letterSpacing: 3, color: Color(0xFF9FE8D5)),
+                        style: TextStyle(
+                            fontSize: 12,
+                            letterSpacing: 3,
+                            color: Color(0xFF9FE8D5)),
                       ),
                     ],
                   ),
@@ -547,7 +699,6 @@ class _HeaderState extends State<Header>
     );
   }
 }
-
 
 class _ShineTitle extends StatelessWidget {
   final double t;
@@ -580,7 +731,8 @@ class _ShineTitle extends StatelessWidget {
           shadows: [
             Shadow(color: Color(0xFF0E6B5A), offset: Offset(0, 2)),
             Shadow(color: Color(0xFF083F35), offset: Offset(0, 4)),
-            Shadow(color: Color(0x99000000), offset: Offset(0, 6), blurRadius: 8),
+            Shadow(
+                color: Color(0x99000000), offset: Offset(0, 6), blurRadius: 8),
           ],
         ),
       ),
@@ -606,16 +758,15 @@ class HeaderPainter extends CustomPainter {
         glowCentre,
         30.0 * i,
         Paint()
-          ..color = const Color(0xFF14B8A6)
-              .withOpacity(0.020 + 0.010 * breath),
+          ..color = const Color(0xFF14B8A6).withOpacity(0.020 + 0.010 * breath),
       );
     }
 
     const gap = 16.0;
     for (var x = gap; x < size.width; x += gap) {
       for (var y = gap; y < size.height; y += gap) {
-        final nearGlow = 1 -
-            (Offset(x, y) - glowCentre).distance / (size.width * 0.85);
+        final nearGlow =
+            1 - (Offset(x, y) - glowCentre).distance / (size.width * 0.85);
         final alpha = (0.16 + 0.07 * breath + 0.22 * nearGlow.clamp(0, 1))
             .clamp(0.0, 0.55);
         canvas.drawCircle(
@@ -689,7 +840,6 @@ class LegendItem extends StatelessWidget {
   }
 }
 
-
 class CheckButton extends StatelessWidget {
   final bool busy;
   final VoidCallback? onPressed;
@@ -721,58 +871,6 @@ class CheckButton extends StatelessWidget {
           ),
         ),
       ),
-    );
-  }
-}
-
-class StepTitle extends StatelessWidget {
-  final String number;
-  final String text;
-  const StepTitle({super.key, required this.number, required this.text});
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Container(
-          width: 30,
-          height: 30,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-            gradient: const LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [brightTeal, deepTeal],
-            ),
-            shape: BoxShape.circle,
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x550B4F45),
-                blurRadius: 5,
-                offset: Offset(0, 3),
-              ),
-            ],
-          ),
-          child: Text(
-            number,
-            style: const TextStyle(
-              color: Colors.white,
-              fontWeight: FontWeight.bold,
-              fontSize: 15,
-            ),
-          ),
-        ),
-        const SizedBox(width: 10),
-        Text(
-          text,
-          style: const TextStyle(
-            fontFamily: 'serif',
-            fontSize: 20,
-            fontWeight: FontWeight.bold,
-            color: ink,
-          ),
-        ),
-      ],
     );
   }
 }
@@ -890,7 +988,11 @@ class EmptyPaper extends StatelessWidget {
   }
 }
 
-// Red box on wrong letters, amber on uncertain, over the real photo.
+// Red box on wrong letters, yellow on not-sure, over the
+// real line strip photo. Box width comes from the line width
+// divided by the letter count (a sensible letter width),
+// centred on where the model saw the letter, never a thin
+// strip, and always kept inside the photo.
 class BoxPainter extends CustomPainter {
   final Reading reading;
   final List<LetterResult> results;
@@ -898,26 +1000,43 @@ class BoxPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    for (var i = 0; i < results.length && i < reading.letters.length; i++) {
-      final state = results[i].state;
+    final letterCount = reading.letters.length;
+    if (letterCount == 0) return;
+    var boxWidth = size.width / letterCount * 0.92;
+    if (boxWidth < 26) boxWidth = 26;
+    if (boxWidth > size.width * 0.2) boxWidth = size.width * 0.2;
+    final boxHeight = size.height * 0.86;
+
+    for (final result in results) {
+      final state = result.state;
       if (state != LetterState.wrong &&
           state != LetterState.uncertain &&
           state != LetterState.extra) {
         continue;
       }
-      final paint = Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = 3
-        ..color = state == LetterState.uncertain ? amber : red;
+      final i = result.readIndex;
+      if (i < 0 || i >= letterCount) continue;
+      final color = state == LetterState.uncertain ? amber : red;
       final cx = reading.letters[i].xFraction * size.width;
-      final rect = Rect.fromCenter(
-        center: Offset(cx, size.height / 2),
-        width: size.width / 22,
-        height: size.height * 0.82,
+      var left = cx - boxWidth / 2;
+      if (left < 1) left = 1;
+      if (left + boxWidth > size.width - 1) {
+        left = size.width - 1 - boxWidth;
+      }
+      final rect = Rect.fromLTWH(
+        left,
+        (size.height - boxHeight) / 2,
+        boxWidth,
+        boxHeight,
       );
+      final rrect = RRect.fromRectAndRadius(rect, const Radius.circular(6));
+      canvas.drawRRect(rrect, Paint()..color = color.withValues(alpha: 0.10));
       canvas.drawRRect(
-        RRect.fromRectAndRadius(rect, const Radius.circular(6)),
-        paint,
+        rrect,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 3
+          ..color = color,
       );
     }
   }
@@ -983,11 +1102,13 @@ class ResultCard extends StatelessWidget {
   final List<LetterResult> results;
   final MathsResult? maths;
   final bool hasReference;
+  final bool blocked;
   const ResultCard({
     super.key,
     required this.results,
     required this.maths,
     this.hasReference = true,
+    this.blocked = false,
   });
 
   @override
@@ -1001,9 +1122,19 @@ class ResultCard extends StatelessWidget {
               r.state == LetterState.extra,
         )
         .length;
-    final uncertain = results
-        .where((r) => r.state == LetterState.uncertain)
-        .length;
+    final uncertain =
+        results.where((r) => r.state == LetterState.uncertain).length;
+
+    if (blocked) {
+      return const PaperCard(
+        child: Text(
+          'Marking paused for this line. Make the correct '
+          'lines count match the page lines above, or type '
+          "this line's correct text in its box.",
+          style: TextStyle(fontSize: 15, color: ink),
+        ),
+      );
+    }
 
     if (!hasReference && maths == null) {
       return const PaperCard(
@@ -1020,27 +1151,27 @@ class ResultCard extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (hasReference) ...[
-          Row(
-            children: [
-              ScorePill(label: 'Correct', count: correct, color: green),
-              const SizedBox(width: 8),
-              ScorePill(label: 'Wrong', count: wrong, color: red),
-              const SizedBox(width: 8),
-              ScorePill(label: 'Not sure', count: uncertain, color: amber),
-            ],
-          ),
-          const SizedBox(height: 10),
-          const Text(
-            'Green is correct. Red box is wrong. Amber means the app '
-            'is not sure - teacher, please see this letter.',
-            style: TextStyle(fontSize: 13.5, height: 1.4, color: ink),
-          ),
-          const SizedBox(height: 14),
-          Wrap(
-            spacing: 6,
-            runSpacing: 8,
-            children: [for (final r in results) LetterChip(result: r)],
-          ),
+            Row(
+              children: [
+                ScorePill(label: 'Correct', count: correct, color: green),
+                const SizedBox(width: 8),
+                ScorePill(label: 'Wrong', count: wrong, color: red),
+                const SizedBox(width: 8),
+                ScorePill(label: 'Not sure', count: uncertain, color: amber),
+              ],
+            ),
+            const SizedBox(height: 10),
+            const Text(
+              'Green is correct. Red box is wrong. Yellow means the app '
+              'is not sure - teacher, please see this letter.',
+              style: TextStyle(fontSize: 13.5, height: 1.4, color: ink),
+            ),
+            const SizedBox(height: 14),
+            Wrap(
+              spacing: 6,
+              runSpacing: 8,
+              children: [for (final r in results) LetterChip(result: r)],
+            ),
           ],
           if (maths != null) ...[
             const SizedBox(height: 16),
@@ -1060,10 +1191,10 @@ class ResultCard extends StatelessWidget {
                   child: Text(
                     maths!.isCorrect
                         ? 'Maths correct: ${maths!.first} ${maths!.sign} '
-                              '${maths!.second} = ${maths!.writtenAnswer}'
+                            '${maths!.second} = ${maths!.writtenAnswer}'
                         : 'Maths wrong: ${maths!.first} ${maths!.sign} '
-                              '${maths!.second} = ${maths!.correctAnswer}, '
-                              'but ${maths!.writtenAnswer} is written.',
+                            '${maths!.second} = ${maths!.correctAnswer}, '
+                            'but ${maths!.writtenAnswer} is written.',
                     style: const TextStyle(fontSize: 15.5, color: ink),
                   ),
                 ),
@@ -1140,8 +1271,7 @@ class LetterChip extends StatelessWidget {
         color = red;
         label = result.readChar;
     }
-    final showCorrect =
-        result.state == LetterState.wrong ||
+    final showCorrect = result.state == LetterState.wrong ||
         result.state == LetterState.missing;
 
     return Column(

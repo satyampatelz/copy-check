@@ -24,7 +24,7 @@ tasks.register<Delete>("clean") {
 }
 
 subprojects {
-    afterEvaluate {
+    plugins.withId("com.android.library") {
         extensions.findByName("android")?.let { ext ->
             val androidExt = ext as com.android.build.gradle.BaseExtension
             if ((androidExt.compileSdkVersion ?: "").contains("33")) {

@@ -176,6 +176,39 @@ void loop2Tests() {
         findLineBands(colourPage(rows: [0, 2, 4, 6], height: 620)).length, 4);
   });
 
+  test('dark ruled line is faded inside strips, ink crossing stays', () {
+    final page = colourPage(rows: [0, 1, 2, 4]);
+    // Dark blue printed rules across the whole page, like a
+    // real notebook. Unfaded, they join words and the model
+    // drops the spaces between them.
+    for (var y = 60; y < 520; y += 70) {
+      img.fillRect(page,
+          x1: 0, y1: y, x2: 599, y2: y + 2, color: img.ColorRgb8(90, 110, 180));
+    }
+    final split = splitPage(img.encodePng(page));
+    expect(split.lines.length, 4);
+    for (final line in split.lines) {
+      final strip = img.decodeImage(line.stripBytes)!;
+      for (var y = 0; y < strip.height; y++) {
+        var dark = 0;
+        for (var x = 0; x < strip.width; x++) {
+          if (strip.getPixel(x, y).r < 150) dark++;
+        }
+        // No row is a dark line across the whole strip.
+        expect(dark, lessThan(strip.width * 0.72),
+            reason: 'strip row $y still has a dark rule');
+      }
+      // The writing itself is still dark somewhere in the strip.
+      var darkTotal = 0;
+      for (var y = 0; y < strip.height; y++) {
+        for (var x = 0; x < strip.width; x++) {
+          if (strip.getPixel(x, y).r < 150) darkTotal++;
+        }
+      }
+      expect(darkTotal, greaterThan(500));
+    }
+  });
+
   test('more than 20 lines reports the true total', () {
     final page = colourPage(
         rows: [for (var i = 0; i < 25; i++) i], spacing: 70, height: 1900);

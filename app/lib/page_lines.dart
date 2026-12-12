@@ -116,6 +116,11 @@ _Processed _processPage(img.Image image) {
 
   final bands = _bandsFromMask(mask, w, h);
 
+  // Fade printed ruled lines inside the strips. The model
+  // learned with faint rules; a dark blue/grey rule joins the
+  // words together and spaces disappear ("applemang").
+  _fadeRuledRows(grey, mask, w, h);
+
   // Flatten uneven light: paper becomes white everywhere, so
   // a shadowed corner reads like the rest of the page. The
   // strip the teacher sees is this cleaned line.
@@ -319,6 +324,51 @@ Uint8List _rotateGrey(Uint8List grey, int w, int h, double deg) {
     }
   }
   return out;
+}
+
+// A ruled line is a thin row that is ink across almost the
+// whole page. Fade such rows to a faint line (just darker
+// than the paper above/below, like the rules the model
+// learned with), but keep real ink: where a letter stroke
+// crosses the rule, the pixels above and below are dark too,
+// so those pixels stay dark. Bands are already found, so
+// this only changes what the strip looks like.
+void _fadeRuledRows(Uint8List grey, Uint8List mask, int w, int h) {
+  final rowInk = List<int>.filled(h, 0);
+  for (var y = 0; y < h; y++) {
+    final row = y * w;
+    var count = 0;
+    for (var x = 0; x < w; x++) {
+      count += mask[row + x];
+    }
+    rowInk[y] = count;
+  }
+  final src = Uint8List.fromList(grey);
+  var y = 0;
+  while (y < h) {
+    if (rowInk[y] <= w * 0.72) {
+      y++;
+      continue;
+    }
+    var end = y;
+    while (end + 1 < h && rowInk[end + 1] > w * 0.72) {
+      end++;
+    }
+    if (end - y + 1 <= 4) {
+      final aboveRow = max(0, y - 1) * w;
+      final belowRow = min(h - 1, end + 1) * w;
+      for (var r = y; r <= end; r++) {
+        final row = r * w;
+        for (var x = 0; x < w; x++) {
+          final paper = min(src[aboveRow + x], src[belowRow + x]);
+          if (paper > src[row + x] + 25) {
+            grey[row + x] = max(0, paper - 18);
+          }
+        }
+      }
+    }
+    y = end + 1;
+  }
 }
 
 // Paper becomes white everywhere; ink keeps its darkness

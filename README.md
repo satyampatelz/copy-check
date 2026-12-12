@@ -29,7 +29,9 @@ compared with the correct text, so a wrong letter stays wrong.
 
 - Line finding is classical image maths on the phone: ink is found
   against the local paper brightness (light pencil and shadow both
-  work), the printed red margin and ruled lines are removed, a small
+  work), the printed red margin is removed and dark ruled lines are
+  faded inside each line strip (a dark rule otherwise joins words
+  together and spaces disappear), a small
   photo tilt is straightened, and touching lines are split.
 - Reading is a CRNN + CTC model (about 5.66M parameters, fp32 ONNX,
   opset 13) shipped inside the app. One line at a time is resized to

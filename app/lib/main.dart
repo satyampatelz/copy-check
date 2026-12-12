@@ -458,7 +458,7 @@ class BigButton extends StatelessWidget {
         borderRadius: BorderRadius.circular(16),
         boxShadow: [
           BoxShadow(
-            color: colors.last.withValues(alpha: 0.55),
+            color: colors.last.withOpacity(0.55),
             blurRadius: 10,
             offset: const Offset(0, 6),
           ),
@@ -806,12 +806,12 @@ class ScorePill extends StatelessWidget {
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
           colors: [
-            color.withValues(alpha: 0.16),
-            color.withValues(alpha: 0.28),
+            color.withOpacity(0.16),
+            color.withOpacity(0.28),
           ],
         ),
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: color.withValues(alpha: 0.55)),
+        border: Border.all(color: color.withOpacity(0.55)),
       ),
       child: Text(
         '$label $count',
@@ -865,13 +865,13 @@ class LetterChip extends StatelessWidget {
             gradient: LinearGradient(
               begin: Alignment.topCenter,
               end: Alignment.bottomCenter,
-              colors: [Colors.white, color.withValues(alpha: 0.16)],
+              colors: [Colors.white, color.withOpacity(0.16)],
             ),
             border: Border.all(color: color, width: 2),
             borderRadius: BorderRadius.circular(9),
             boxShadow: [
               BoxShadow(
-                color: color.withValues(alpha: 0.35),
+                color: color.withOpacity(0.35),
                 blurRadius: 4,
                 offset: const Offset(0, 3),
               ),

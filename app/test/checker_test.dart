@@ -26,6 +26,11 @@ void main() {
       expect(r[1].state, LetterState.uncertain);
     });
 
+    test('capital/small difference is not wrong', () {
+      final r = compareLetters('apple mango', 'appLe mango');
+      expect(r.every((e) => e.state == LetterState.correct), isTrue);
+    });
+
     test('missing and extra letters', () {
       final missing = compareLetters('school', 'schoo');
       expect(missing.last.state, LetterState.missing);

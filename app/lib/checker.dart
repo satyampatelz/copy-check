@@ -39,7 +39,9 @@ List<LetterResult> compareLetters(
         readChar == '?' ||
         (i < confidences.length && confidences[i] < 0.55)) {
       state = LetterState.uncertain;
-    } else if (refChar == readChar) {
+    } else if (refChar.toLowerCase() == readChar.toLowerCase()) {
+      // Small/capital letter difference is not a mistake here:
+      // the model often reads l as L. Do not put a red box for it.
       state = LetterState.correct;
     } else {
       state = LetterState.wrong;

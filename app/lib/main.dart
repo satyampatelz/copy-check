@@ -52,6 +52,8 @@ class LineState {
   MathsResult? maths;
   LineState(this.pageReading);
   Reading get reading => pageReading.reading;
+  // No correct text typed for this line yet.
+  bool get hasReference => controller.text.trim().isNotEmpty;
 }
 
 class HomePage extends StatefulWidget {
@@ -67,6 +69,7 @@ class _HomePageState extends State<HomePage> {
   List<LineState> lines = [];
   bool busy = false;
   String? errorText;
+  String? warningText;
 
   @override
   void dispose() {
@@ -85,6 +88,7 @@ class _HomePageState extends State<HomePage> {
       photoBytes = bytes;
       lines = [];
       errorText = null;
+      warningText = null;
     });
   }
 
@@ -121,9 +125,26 @@ class _HomePageState extends State<HomePage> {
 
   // Teacher pastes all correct lines at once, one per row.
   void applyPastedText() {
-    final rows = pasteController.text.split('\n');
+    final rows = pasteController.text
+        .split('\n')
+        .map((r) => r.trim())
+        .toList();
+    // Empty rows at the end do not count as typed lines.
+    while (rows.isNotEmpty && rows.last.isEmpty) {
+      rows.removeLast();
+    }
     for (var i = 0; i < lines.length; i++) {
-      lines[i].controller.text = i < rows.length ? rows[i].trim() : '';
+      lines[i].controller.text = i < rows.length ? rows[i] : '';
+    }
+    if (lines.isNotEmpty && rows.isEmpty) {
+      warningText = 'Write correct lines first, then the app will '
+          'mark right and wrong. Right now it only shows what it read.';
+    } else if (lines.isNotEmpty && rows.length != lines.length) {
+      warningText = 'You wrote ${rows.length} correct line(s), but '
+          '${lines.length} lines were found on the page. '
+          'Write one correct line for every page line, in order.';
+    } else {
+      warningText = null;
     }
     runCheck();
   }
@@ -133,11 +154,17 @@ class _HomePageState extends State<HomePage> {
       for (final line in lines) {
         final reference = line.controller.text.trim();
         final text = line.reading.text.trim();
-        line.results = compareLetters(
-          reference,
-          text,
-          confidences: [for (final l in line.reading.letters) l.confidence],
-        );
+        if (reference.isEmpty) {
+          // No correct text: show reading only.
+          // No red boxes, no wrong count.
+          line.results = [];
+        } else {
+          line.results = compareLetters(
+            reference,
+            text,
+            confidences: [for (final l in line.reading.letters) l.confidence],
+          );
+        }
         line.maths = checkMaths(text) ?? checkMaths(reference);
       }
     });
@@ -191,6 +218,9 @@ class _HomePageState extends State<HomePage> {
                 const SizedBox(height: 14),
                 TextField(
                   controller: pasteController,
+                  onChanged: (_) {
+                    if (lines.isNotEmpty) applyPastedText();
+                  },
                   maxLines: 5,
                   style: const TextStyle(fontSize: 16, color: ink),
                   decoration: correctTextDecoration(
@@ -229,6 +259,26 @@ class _HomePageState extends State<HomePage> {
                 Text(
                   errorText!,
                   style: const TextStyle(fontSize: 14.5, color: red),
+                ),
+              ],
+              if (warningText != null && lines.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFF3D6),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: gold, width: 1.5),
+                  ),
+                  child: Text(
+                    warningText!,
+                    style: const TextStyle(
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.bold,
+                      color: ink,
+                    ),
+                  ),
                 ),
               ],
               if (lines.isNotEmpty) ...[
@@ -295,6 +345,15 @@ class PageSummary extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (!lines.any((l) => l.hasReference)) {
+      return const PaperCard(
+        child: Text(
+          'Write correct lines first. Then right and wrong will '
+          'be marked here.',
+          style: TextStyle(fontSize: 15.5, color: ink),
+        ),
+      );
+    }
     var correct = 0, wrong = 0, uncertain = 0;
     for (final line in lines) {
       for (final r in line.results) {
@@ -401,7 +460,11 @@ class LineCard extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 12),
-          ResultCard(results: line.results, maths: line.maths),
+          ResultCard(
+            results: line.results,
+            maths: line.maths,
+            hasReference: line.hasReference,
+          ),
         ],
       ),
     );
@@ -919,7 +982,13 @@ class ReadingCard extends StatelessWidget {
 class ResultCard extends StatelessWidget {
   final List<LetterResult> results;
   final MathsResult? maths;
-  const ResultCard({super.key, required this.results, required this.maths});
+  final bool hasReference;
+  const ResultCard({
+    super.key,
+    required this.results,
+    required this.maths,
+    this.hasReference = true,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -936,10 +1005,21 @@ class ResultCard extends StatelessWidget {
         .where((r) => r.state == LetterState.uncertain)
         .length;
 
+    if (!hasReference && maths == null) {
+      return const PaperCard(
+        child: Text(
+          'Write the correct text for this line above. '
+          'Then right and wrong will be marked.',
+          style: TextStyle(fontSize: 15, color: ink),
+        ),
+      );
+    }
+
     return PaperCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (hasReference) ...[
           Row(
             children: [
               ScorePill(label: 'Correct', count: correct, color: green),
@@ -961,6 +1041,7 @@ class ResultCard extends StatelessWidget {
             runSpacing: 8,
             children: [for (final r in results) LetterChip(result: r)],
           ),
+          ],
           if (maths != null) ...[
             const SizedBox(height: 16),
             const Divider(color: Color(0xFFE0D2AC)),

@@ -1030,7 +1030,7 @@ class BoxPainter extends CustomPainter {
         boxHeight,
       );
       final rrect = RRect.fromRectAndRadius(rect, const Radius.circular(6));
-      canvas.drawRRect(rrect, Paint()..color = color.withValues(alpha: 0.10));
+      canvas.drawRRect(rrect, Paint()..color = color.withOpacity(0.10));
       canvas.drawRRect(
         rrect,
         Paint()

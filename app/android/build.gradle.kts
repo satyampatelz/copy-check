@@ -22,3 +22,14 @@ subprojects {
 tasks.register<Delete>("clean") {
     delete(rootProject.layout.buildDirectory)
 }
+
+subprojects {
+    afterEvaluate {
+        extensions.findByName("android")?.let { ext ->
+            val androidExt = ext as com.android.build.gradle.BaseExtension
+            if ((androidExt.compileSdkVersion ?: "").contains("33")) {
+                androidExt.compileSdkVersion(35)
+            }
+        }
+    }
+}

@@ -51,7 +51,10 @@ class HandwritingReader {
     final runOptions = OrtRunOptions();
     List<OrtValue?> outputs = const [];
     try {
-      outputs = _session!.run(runOptions, {'image': tensor});
+      // Input name differs between model exports (v5: 'image',
+      // v6: 'input'), so always use the session's own name.
+      final inputName = _session!.inputNames.first;
+      outputs = _session!.run(runOptions, {inputName: tensor});
       if (outputs.isEmpty) {
         throw Exception('The reading model gave no answer.');
       }
@@ -193,7 +196,7 @@ List<PreparedLine?> prepareAll(
   ];
 }
 
-// Model output comes as nested lists [1][64][70]. Flatten to
+// Model output comes as nested lists [1][64][74]. Flatten to
 // 64 rows, checking the shape so a strange output gives a
 // clear error for that line instead of a crash.
 List<List<double>> flattenLogits(dynamic value) {

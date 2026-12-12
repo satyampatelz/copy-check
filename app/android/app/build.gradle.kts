@@ -28,6 +28,12 @@ android {
         // flag during build.
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        // Only arm64 native libraries: almost every modern phone.
+        // Keeps the APK much smaller than the universal build
+        // (which also carried x86 and 32-bit libraries).
+        ndk {
+            abiFilters += listOf("arm64-v8a")
+        }
     }
 
     buildTypes {

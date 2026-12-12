@@ -121,10 +121,12 @@ class _HomePageState extends State<HomePage> {
         }
       });
       runCheck();
-    } catch (e) {
+    } catch (e, stack) {
+      debugPrint('CopyCheck reading error: $e\n$stack');
       setState(() {
         busy = false;
-        errorText = 'Reading failed. Please try a clear, straight photo.';
+        errorText = 'Reading failed. Please try a clear, straight photo.\n'
+            'Detail: $e';
       });
     }
   }

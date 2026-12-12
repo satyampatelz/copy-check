@@ -61,10 +61,6 @@ flutter:
   uses-material-design: true
   assets:
     - assets/copycheck.onnx
-    - assets/sample1.png
-    - assets/sample2.png
-    - assets/sample3.png
-    - assets/sample4.png
 
   # To add assets to your application, add an assets section, like this:
   # assets:

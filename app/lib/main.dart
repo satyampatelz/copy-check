@@ -41,19 +41,6 @@ class CopyCheckApp extends StatelessWidget {
   }
 }
 
-class Sample {
-  final String name;
-  final String asset;
-  final String reference;
-  const Sample(this.name, this.asset, this.reference);
-}
-
-const samples = <Sample>[
-  Sample('Words', 'assets/sample1.png', 'apple bear'),
-  Sample('Long line', 'assets/sample2.png', 'earth pen bread'),
-  Sample('Maths', 'assets/sample3.png', '4x5=20'),
-  Sample('Wrong maths', 'assets/sample4.png', '8x7=56'),
-];
 
 // One line found on the page, with its own correct-text box.
 class LineState {
@@ -88,18 +75,13 @@ class _HomePageState extends State<HomePage> {
     super.dispose();
   }
 
-  Future<void> useSample(Sample sample) async {
-    final data = await rootBundle.load(sample.asset);
-    await readPhoto(data.buffer.asUint8List(), sampleReference: sample.reference);
-  }
-
   Future<void> pickPhoto(ImageSource source) async {
     final photo = await ImagePicker().pickImage(source: source, maxWidth: 2400);
     if (photo == null) return;
     await readPhoto(await photo.readAsBytes());
   }
 
-  Future<void> readPhoto(Uint8List bytes, {String? sampleReference}) async {
+  Future<void> readPhoto(Uint8List bytes) async {
     setState(() {
       busy = true;
       errorText = null;
@@ -109,9 +91,6 @@ class _HomePageState extends State<HomePage> {
     try {
       final page = await reader.readPage(bytes);
       final newLines = [for (final p in page) LineState(p)];
-      if (sampleReference != null && newLines.isNotEmpty) {
-        newLines.first.controller.text = sampleReference;
-      }
       setState(() {
         lines = newLines;
         busy = false;
@@ -165,6 +144,8 @@ class _HomePageState extends State<HomePage> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Header(),
+              const SizedBox(height: 14),
+              const ColourLegend(),
               const SizedBox(height: 20),
               const StepTitle(number: '1', text: 'Photo the full page'),
               const SizedBox(height: 6),
@@ -198,27 +179,6 @@ class _HomePageState extends State<HomePage> {
                           : () => pickPhoto(ImageSource.gallery),
                     ),
                   ),
-                ],
-              ),
-              const SizedBox(height: 14),
-              const Text(
-                'Or try a sample line:',
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w600,
-                  color: ink,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final s in samples)
-                    SampleChip(
-                      label: s.name,
-                      onPressed: busy ? null : () => useSample(s),
-                    ),
                 ],
               ),
               const SizedBox(height: 16),
@@ -563,6 +523,79 @@ class Header extends StatelessWidget {
   }
 }
 
+
+class ColourLegend extends StatelessWidget {
+  const ColourLegend({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: [Color(0xFFFFFDF4), Color(0xFFF3E8C8)],
+        ),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFD9BE7A)),
+        boxShadow: const [
+          BoxShadow(color: Color(0x33000000), blurRadius: 8, offset: Offset(0, 4)),
+          BoxShadow(color: Color(0xFFFFFFFF), blurRadius: 0, offset: Offset(0, -1)),
+        ],
+      ),
+      child: const Row(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          LegendItem(colour: Color(0xFF1E8A49), label: 'Correct'),
+          LegendItem(colour: Color(0xFFF2B705), label: 'Not sure'),
+          LegendItem(colour: Color(0xFFD93025), label: 'Wrong'),
+        ],
+      ),
+    );
+  }
+}
+
+class LegendItem extends StatelessWidget {
+  final Color colour;
+  final String label;
+  const LegendItem({super.key, required this.colour, required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 20,
+          height: 20,
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: [colour.withOpacity(0.65), colour],
+            ),
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(color: Colors.white, width: 1.5),
+            boxShadow: const [
+              BoxShadow(color: Color(0x44000000), blurRadius: 4, offset: Offset(0, 2)),
+            ],
+          ),
+        ),
+        const SizedBox(width: 7),
+        Text(
+          label,
+          style: const TextStyle(
+            fontSize: 14.5,
+            fontWeight: FontWeight.bold,
+            color: ink,
+          ),
+        ),
+      ],
+    );
+  }
+}
+
 class StepTitle extends StatelessWidget {
   final String number;
   final String text;
@@ -677,52 +710,6 @@ class BigButton extends StatelessWidget {
   }
 }
 
-class SampleChip extends StatelessWidget {
-  final String label;
-  final VoidCallback? onPressed;
-  const SampleChip({super.key, required this.label, required this.onPressed});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [Colors.white, Color(0xFFF1E6CC)],
-        ),
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: const Color(0xFFD8C9A3)),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x2E8A6D2F),
-            blurRadius: 5,
-            offset: Offset(0, 3),
-          ),
-        ],
-      ),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          onTap: onPressed,
-          borderRadius: BorderRadius.circular(22),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
-            child: Text(
-              label,
-              style: const TextStyle(
-                fontSize: 14,
-                fontWeight: FontWeight.w600,
-                color: ink,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 // Notebook paper card: cream sheet, ruled lines, red margin, soft depth.
 class PaperCard extends StatelessWidget {
   final Widget child;
@@ -781,20 +768,6 @@ class EmptyPaper extends StatelessWidget {
             top: 0,
             bottom: 0,
             child: Container(width: 1.5, color: const Color(0xFFF0B8B0)),
-          ),
-          const Center(
-            child: Padding(
-              padding: EdgeInsets.only(left: 26),
-              child: Text(
-                'Your notebook page will appear here',
-                style: TextStyle(
-                  fontFamily: 'serif',
-                  fontSize: 16,
-                  fontStyle: FontStyle.italic,
-                  color: Color(0xFF7A6A45),
-                ),
-              ),
-            ),
           ),
         ],
       ),

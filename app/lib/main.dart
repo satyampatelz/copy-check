@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:image_picker/image_picker.dart';
@@ -78,14 +80,21 @@ class _HomePageState extends State<HomePage> {
   Future<void> pickPhoto(ImageSource source) async {
     final photo = await ImagePicker().pickImage(source: source, maxWidth: 2400);
     if (photo == null) return;
-    await readPhoto(await photo.readAsBytes());
+    final bytes = await photo.readAsBytes();
+    setState(() {
+      photoBytes = bytes;
+      lines = [];
+      errorText = null;
+    });
   }
 
-  Future<void> readPhoto(Uint8List bytes) async {
+  // Reading runs only when the big Check button is tapped.
+  Future<void> checkPhoto() async {
+    final bytes = photoBytes;
+    if (bytes == null || busy) return;
     setState(() {
       busy = true;
       errorText = null;
-      photoBytes = bytes;
       lines = [];
     });
     try {
@@ -99,7 +108,7 @@ class _HomePageState extends State<HomePage> {
               'clear photo of the full page in good light.';
         }
       });
-      runCheck();
+      applyPastedText();
     } catch (e, stack) {
       debugPrint('CopyCheck reading error: $e\n$stack');
       setState(() {
@@ -147,15 +156,6 @@ class _HomePageState extends State<HomePage> {
               const SizedBox(height: 14),
               const ColourLegend(),
               const SizedBox(height: 20),
-              const StepTitle(number: '1', text: 'Photo the full page'),
-              const SizedBox(height: 6),
-              const Text(
-                'Whole notebook page, straight photo, good light. '
-                'The app finds every line and reads it on the phone '
-                'itself - no internet.',
-                style: TextStyle(fontSize: 14.5, height: 1.4, color: ink),
-              ),
-              const SizedBox(height: 14),
               Row(
                 children: [
                   Expanded(
@@ -187,6 +187,23 @@ class _HomePageState extends State<HomePage> {
                     ? const EmptyPaper()
                     : Image.memory(photoBytes!, fit: BoxFit.contain),
               ),
+              if (photoBytes != null) ...[
+                const SizedBox(height: 14),
+                TextField(
+                  controller: pasteController,
+                  maxLines: 5,
+                  style: const TextStyle(fontSize: 16, color: ink),
+                  decoration: correctTextDecoration(
+                    'Type the correct lines',
+                    'apple mango\ncat\n12+5=17',
+                  ),
+                ),
+                const SizedBox(height: 14),
+                CheckButton(
+                  busy: busy,
+                  onPressed: busy ? null : checkPhoto,
+                ),
+              ],
               if (busy) ...[
                 const SizedBox(height: 14),
                 const Row(
@@ -228,32 +245,8 @@ class _HomePageState extends State<HomePage> {
                   ),
                 ),
                 const SizedBox(height: 12),
-                const StepTitle(number: '2', text: 'Type the correct text'),
-                const SizedBox(height: 6),
-                const Text(
-                  'Type under each line below, or paste all lines '
-                  'here at once - one line per row, top to bottom.',
-                  style: TextStyle(fontSize: 14, height: 1.4, color: ink),
-                ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: pasteController,
-                  maxLines: 5,
-                  style: const TextStyle(fontSize: 16, color: ink),
-                  decoration: correctTextDecoration(
-                    'Paste correct lines here',
-                    'apple mango\ncat dog\n12+5=17',
-                  ),
-                ),
-                const SizedBox(height: 10),
-                BigButton(
-                  icon: Icons.content_paste_rounded,
-                  label: 'Use pasted lines',
-                  colors: const [brightTeal, deepTeal],
-                  onPressed: applyPastedText,
-                ),
-                const SizedBox(height: 20),
-                const StepTitle(number: '3', text: 'Page result'),
+                const SizedBox(height: 4),
+                const StepTitle(number: '2', text: 'Page result'),
                 const SizedBox(height: 10),
                 PageSummary(lines: lines),
                 const SizedBox(height: 14),
@@ -416,113 +409,173 @@ class LineCard extends StatelessWidget {
 }
 
 // Deep teal header with layered depth, like a school board nameplate.
-class Header extends StatelessWidget {
+class Header extends StatefulWidget {
   const Header({super.key});
+  @override
+  State<Header> createState() => _HeaderState();
+}
+
+class _HeaderState extends State<Header>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _anim;
+
+  @override
+  void initState() {
+    super.initState();
+    _anim = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 6),
+    )..repeat(reverse: true);
+  }
+
+  @override
+  void dispose() {
+    _anim.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(22, 22, 22, 20),
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Color(0xFF12836F), deepTeal, Color(0xFF06332C)],
-        ),
-        borderRadius: BorderRadius.circular(22),
-        border: Border.all(color: const Color(0xFF2AA58D), width: 1),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x660B4F45),
-            blurRadius: 18,
-            offset: Offset(0, 10),
+    return AnimatedBuilder(
+      animation: _anim,
+      builder: (context, child) {
+        final t = _anim.value;
+        return Container(
+          width: double.infinity,
+          decoration: BoxDecoration(
+            gradient: LinearGradient(
+              begin: Alignment(-1 + t, -1),
+              end: Alignment(1 - t, 1),
+              colors: const [
+                Color(0xFF177E6B),
+                Color(0xFF0B4F45),
+                Color(0xFF06332C),
+              ],
+            ),
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: const Color(0xFFE3B94E), width: 2),
           ),
-          BoxShadow(
-            color: Color(0x33000000),
-            blurRadius: 4,
-            offset: Offset(0, 2),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Container(
-                width: 46,
-                height: 46,
-                decoration: BoxDecoration(
-                  gradient: const LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [Color(0xFFF3D488), gold],
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(22),
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: CustomPaint(painter: HeaderPainter(t)),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(22, 24, 22, 22),
+                  child: Column(
+                    children: [
+                      _ShineTitle(t: t),
+                      const SizedBox(height: 8),
+                      const Text(
+                        'Notebook page checking',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(fontSize: 17, color: Colors.white),
+                      ),
+                    ],
                   ),
-                  borderRadius: BorderRadius.circular(13),
-                  boxShadow: const [
-                    BoxShadow(
-                      color: Color(0x55000000),
-                      blurRadius: 6,
-                      offset: Offset(0, 3),
-                    ),
-                  ],
                 ),
-                child: const Icon(
-                  Icons.menu_book_rounded,
-                  color: Color(0xFF5A3D08),
-                  size: 27,
-                ),
-              ),
-              const SizedBox(width: 14),
-              const Text(
-                'Copy Check',
-                style: TextStyle(
-                  fontFamily: 'serif',
-                  fontSize: 32,
-                  fontWeight: FontWeight.bold,
-                  color: Colors.white,
-                  shadows: [
-                    Shadow(color: Color(0x66000000), offset: Offset(0, 2)),
-                  ],
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          const Text(
-            'Photograph a whole notebook page. The app finds every line, reads the handwriting, '
-            'puts a red box on wrong letters, and checks maths itself.',
-            style: TextStyle(
-              fontSize: 14.5,
-              height: 1.45,
-              color: Color(0xFFD9F2EA),
+              ],
             ),
           ),
-          const SizedBox(height: 12),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-            decoration: BoxDecoration(
-              color: const Color(0xFF0A3D34),
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: const Color(0xFF2AA58D)),
-            ),
-            child: const Text(
-              'REAL MODEL  -  WORKS OFFLINE',
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.bold,
-                letterSpacing: 1.2,
-                color: Color(0xFFF3D488),
-              ),
-            ),
-          ),
-        ],
+        );
+      },
+    );
+  }
+}
+
+
+class _ShineTitle extends StatelessWidget {
+  final double t;
+  const _ShineTitle({required this.t});
+
+  @override
+  Widget build(BuildContext context) {
+    // Gentle shine sweep across the gold 3D title.
+    final shift = -1.2 + 2.4 * t;
+    return ShaderMask(
+      shaderCallback: (bounds) {
+        return LinearGradient(
+          begin: Alignment(shift - 0.6, 0),
+          end: Alignment(shift + 0.6, 0),
+          colors: const [
+            Color(0xFFF6CE6B),
+            Color(0xFFFFF3C4),
+            Color(0xFFF6CE6B),
+          ],
+          stops: const [0.35, 0.5, 0.65],
+        ).createShader(bounds);
+      },
+      child: const Text(
+        'Copy Check',
+        textAlign: TextAlign.center,
+        style: TextStyle(
+          fontSize: 44,
+          fontWeight: FontWeight.w900,
+          color: Colors.white,
+          shadows: [
+            Shadow(color: Color(0xFF8A5A00), offset: Offset(0, 2)),
+            Shadow(color: Color(0xFF6B4300), offset: Offset(0, 4)),
+            Shadow(color: Color(0x66000000), offset: Offset(0, 6), blurRadius: 6),
+          ],
+        ),
       ),
     );
   }
 }
 
+// Premium header background: drifting gold glow orbs + gentle waves.
+// Plain canvas drawing, no blur, smooth on a normal phone.
+class HeaderPainter extends CustomPainter {
+  final double t;
+  const HeaderPainter(this.t);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    void orb(double x, double y, double r, Color colour) {
+      for (var i = 3; i >= 1; i--) {
+        canvas.drawCircle(
+          Offset(x, y),
+          r * i / 3,
+          Paint()..color = colour.withOpacity(colour.opacity * (4 - i) / 6),
+        );
+      }
+    }
+
+    orb(-20 + 110 * t, -30, 95, const Color(0x40F6CE6B));
+    orb(size.width + 10 - 80 * t, size.height + 35, 110, const Color(0x382AA58D));
+    orb(60 + 150 * (1 - t), size.height + 25, 70, const Color(0x30FFFFFF));
+
+    // Two slow wave lines near the bottom.
+    for (var wave = 0; wave < 2; wave++) {
+      final path = Path();
+      final baseY = size.height - 16 - wave * 13;
+      final amp = 5.0 + wave * 2;
+      final phase = t * math.pi * 2 + wave * 1.4;
+      for (var x = 0.0; x <= size.width; x += 6) {
+        final y = baseY + math.sin(x / 55 + phase) * amp;
+        if (x == 0) {
+          path.moveTo(x, y);
+        } else {
+          path.lineTo(x, y);
+        }
+      }
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = wave == 0
+              ? const Color(0x55F6CE6B)
+              : const Color(0x332AA58D)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.6,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(HeaderPainter old) => old.t != t;
+}
 
 class ColourLegend extends StatelessWidget {
   const ColourLegend({super.key});
@@ -532,24 +585,18 @@ class ColourLegend extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
       decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [Color(0xFFFFFDF4), Color(0xFFF3E8C8)],
-        ),
+        color: Colors.white,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(color: const Color(0xFFD9BE7A)),
-        boxShadow: const [
-          BoxShadow(color: Color(0x33000000), blurRadius: 8, offset: Offset(0, 4)),
-          BoxShadow(color: Color(0xFFFFFFFF), blurRadius: 0, offset: Offset(0, -1)),
-        ],
       ),
-      child: const Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      child: const Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          LegendItem(colour: Color(0xFF1E8A49), label: 'Correct'),
-          LegendItem(colour: Color(0xFFF2B705), label: 'Not sure'),
-          LegendItem(colour: Color(0xFFD93025), label: 'Wrong'),
+          LegendItem(colour: Color(0xFF1E8A49), label: 'Green  =  Correct'),
+          SizedBox(height: 9),
+          LegendItem(colour: Color(0xFFF2B705), label: 'Yellow  =  Not sure'),
+          SizedBox(height: 9),
+          LegendItem(colour: Color(0xFFD93025), label: 'Red  =  Wrong'),
         ],
       ),
     );
@@ -567,31 +614,59 @@ class LegendItem extends StatelessWidget {
       mainAxisSize: MainAxisSize.min,
       children: [
         Container(
-          width: 20,
-          height: 20,
+          width: 30,
+          height: 30,
           decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topCenter,
-              end: Alignment.bottomCenter,
-              colors: [colour.withOpacity(0.65), colour],
-            ),
-            borderRadius: BorderRadius.circular(6),
-            border: Border.all(color: Colors.white, width: 1.5),
-            boxShadow: const [
-              BoxShadow(color: Color(0x44000000), blurRadius: 4, offset: Offset(0, 2)),
-            ],
+            color: colour,
+            borderRadius: BorderRadius.circular(7),
           ),
         ),
         const SizedBox(width: 7),
         Text(
           label,
           style: const TextStyle(
-            fontSize: 14.5,
+            fontSize: 19,
             fontWeight: FontWeight.bold,
             color: ink,
           ),
         ),
       ],
+    );
+  }
+}
+
+
+class CheckButton extends StatelessWidget {
+  final bool busy;
+  final VoidCallback? onPressed;
+  const CheckButton({super.key, required this.busy, required this.onPressed});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: double.infinity,
+      height: 68,
+      decoration: BoxDecoration(
+        color: const Color(0xFFD93025),
+        borderRadius: BorderRadius.circular(20),
+      ),
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          onTap: onPressed,
+          borderRadius: BorderRadius.circular(20),
+          child: Center(
+            child: Text(
+              busy ? 'Checking...' : 'Check',
+              style: const TextStyle(
+                fontSize: 30,
+                fontWeight: FontWeight.w900,
+                color: Colors.white,
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
@@ -667,19 +742,8 @@ class BigButton extends StatelessWidget {
     return Container(
       height: 58,
       decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: colors,
-        ),
+        color: colors.last,
         borderRadius: BorderRadius.circular(16),
-        boxShadow: [
-          BoxShadow(
-            color: colors.last.withOpacity(0.55),
-            blurRadius: 10,
-            offset: const Offset(0, 6),
-          ),
-        ],
       ),
       child: Material(
         color: Colors.transparent,
@@ -697,9 +761,6 @@ class BigButton extends StatelessWidget {
                   color: Colors.white,
                   fontSize: 17,
                   fontWeight: FontWeight.bold,
-                  shadows: [
-                    Shadow(color: Color(0x44000000), offset: Offset(0, 1)),
-                  ],
                 ),
               ),
             ],

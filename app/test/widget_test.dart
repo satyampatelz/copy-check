@@ -7,15 +7,15 @@ void main() {
     WidgetTester tester,
   ) async {
     await tester.pumpWidget(const CopyCheckApp());
-    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 100));
 
     expect(find.text('Copy Check'), findsOneWidget);
-    expect(find.textContaining('REAL MODEL'), findsOneWidget);
+    expect(find.text('Notebook page checking'), findsOneWidget);
     expect(find.text('Camera'), findsOneWidget);
     expect(find.text('Gallery'), findsOneWidget);
-    expect(find.text('Correct'), findsWidgets);
-    expect(find.text('Not sure'), findsWidgets);
-    expect(find.text('Wrong'), findsWidgets);
+    expect(find.textContaining('Correct'), findsWidgets);
+    expect(find.textContaining('Not sure'), findsWidgets);
+    expect(find.textContaining('Wrong'), findsWidgets);
     expect(find.text('Words'), findsNothing);
   });
 

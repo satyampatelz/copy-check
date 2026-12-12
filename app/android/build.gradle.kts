@@ -23,12 +23,11 @@ tasks.register<Delete>("clean") {
     delete(rootProject.layout.buildDirectory)
 }
 
-subprojects {
-    plugins.withId("com.android.library") {
-        extensions.findByName("android")?.let { ext ->
-            val androidExt = ext as com.android.build.gradle.BaseExtension
-            if ((androidExt.compileSdkVersion ?: "").contains("33")) {
-                androidExt.compileSdkVersion(35)
+gradle.beforeProject {
+    if (name == "onnxruntime") {
+        afterEvaluate {
+            extensions.findByName("android")?.let { ext ->
+                (ext as com.android.build.gradle.BaseExtension).compileSdkVersion(35)
             }
         }
     }

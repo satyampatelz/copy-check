@@ -447,9 +447,9 @@ class _HeaderState extends State<Header>
               begin: Alignment(-1 + t, -1),
               end: Alignment(1 - t, 1),
               colors: const [
-                Color(0xFF0A1210),
-                Color(0xFF060A09),
-                Color(0xFF050807),
+                Color(0xFF0A0D11),
+                Color(0xFF0A0D11),
+                Color(0xFF090C10),
               ],
             ),
             borderRadius: BorderRadius.circular(24),
@@ -533,56 +533,35 @@ class HeaderPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    // Voice AI Care stat-card style: dark card, teal dot grid,
-    // soft glow drifting in the top-right, faint ghost number.
-    final pulse = 0.5 + 0.5 * math.sin(t * math.pi * 2);
+    // Voice AI Care stat card: near-black card, small muted teal
+    // dots breathing very softly, soft glow top-right only.
+    final breath = 0.5 + 0.5 * math.sin(t * math.pi * 2);
 
-    // Soft teal glow, top-right corner, slowly drifting.
-    final glowCentre = Offset(
-      size.width - 30 - 26 * t,
-      6 + 14 * pulse,
-    );
+    final glowCentre = Offset(size.width - 24, 4);
     for (var i = 4; i >= 1; i--) {
       canvas.drawCircle(
         glowCentre,
-        34.0 * i,
+        30.0 * i,
         Paint()
           ..color = const Color(0xFF14B8A6)
-              .withOpacity(0.028 + 0.016 * pulse),
+              .withOpacity(0.020 + 0.010 * breath),
       );
     }
 
-    // Teal dot grid over the whole card, gentle glow pulse.
-    const gap = 17.0;
+    const gap = 16.0;
     for (var x = gap; x < size.width; x += gap) {
       for (var y = gap; y < size.height; y += gap) {
-        final wave = 0.5 +
-            0.5 * math.sin(t * math.pi * 2 + (x + y) / 90);
         final nearGlow = 1 -
-            (Offset(x, y) - glowCentre).distance / (size.width * 0.9);
-        final alpha = (0.10 + 0.16 * wave + 0.30 * nearGlow.clamp(0, 1))
-            .clamp(0.0, 0.75);
+            (Offset(x, y) - glowCentre).distance / (size.width * 0.85);
+        final alpha = (0.16 + 0.07 * breath + 0.22 * nearGlow.clamp(0, 1))
+            .clamp(0.0, 0.55);
         canvas.drawCircle(
           Offset(x, y),
-          1.7 + 0.7 * wave,
-          Paint()..color = const Color(0xFF2DD4BF).withOpacity(alpha),
+          1.25,
+          Paint()..color = const Color(0xFF2A9D8F).withOpacity(alpha),
         );
       }
     }
-
-    // Big faint ghost number, top-right.
-    final ghost = TextPainter(
-      text: const TextSpan(
-        text: '01',
-        style: TextStyle(
-          fontSize: 86,
-          fontWeight: FontWeight.w900,
-          color: Color(0x1A2DD4BF),
-        ),
-      ),
-      textDirection: TextDirection.ltr,
-    )..layout();
-    ghost.paint(canvas, Offset(size.width - ghost.width - 14, 2));
   }
 
   @override

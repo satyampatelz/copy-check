@@ -20,7 +20,7 @@ class LineData(Dataset):
     def __getitem__(self, i):
         name, text = self.rows[i]
         img = Image.open(os.path.join(self.folder, name)).convert("L").resize((256, 48))
-        x = torch.tensor(list(img.getdata()), dtype=torch.float32).view(1, 48, 256) / 255.0
+        x = 1.0 - torch.tensor(list(img.getdata()), dtype=torch.float32).view(1, 48, 256) / 255.0  # ink = 1, paper = 0
         y = torch.tensor([CHAR2IDX[c] for c in text if c in CHAR2IDX], dtype=torch.long)
         return x, y, text
 
@@ -35,8 +35,8 @@ class CRNN(nn.Module):
         super().__init__()
         self.cnn = nn.Sequential(
             nn.Conv2d(1, 32, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2, 2),      # 24x128
-            nn.Conv2d(32, 64, 3, padding=1), nn.ReLU(), nn.MaxPool2d(2, 2),     # 12x64
-            nn.Conv2d(64, 128, 3, padding=1), nn.ReLU(), nn.MaxPool2d((2, 1)),  # 6x64
+            nn.Conv2d(32, 64, 3, padding=1), nn.BatchNorm2d(64), nn.ReLU(), nn.MaxPool2d(2, 2),  # 12x64
+            nn.Conv2d(64, 128, 3, padding=1), nn.BatchNorm2d(128), nn.ReLU(), nn.MaxPool2d((2, 1)),  # 6x64
             nn.Conv2d(128, 128, 3, padding=1), nn.ReLU(), nn.MaxPool2d((2, 1)), # 3x64
             nn.Conv2d(128, 256, (3, 1)), nn.ReLU(),                              # 1x64
         )
@@ -71,7 +71,8 @@ def main():
 
     model = CRNN().to(DEVICE)
     print("params:", sum(p.numel() for p in model.parameters()))
-    opt = torch.optim.Adam(model.parameters(), lr=0.001)
+    opt = torch.optim.Adam(model.parameters(), lr=0.0005)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=80)
     loss_fn = nn.CTCLoss(blank=0, zero_infinity=True)
 
     for epoch in range(int(os.environ.get("EPOCHS", "30"))):
@@ -81,7 +82,9 @@ def main():
             logits = model(xs)
             xlens = torch.full((xs.size(0),), logits.size(1), dtype=torch.long)
             loss = loss_fn(logits.permute(1, 0, 2), ys, xlens, ylens)
-            opt.zero_grad(); loss.backward(); opt.step()
+            opt.zero_grad(); loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 5)
+            opt.step()
             total += loss.item()
         if epoch % 5 == 0 or epoch == int(os.environ.get("EPOCHS", "30")) - 1:
             model.eval(); correct = chars = 0; examples = []
@@ -96,6 +99,7 @@ def main():
             print(f"epoch {epoch} loss {total/len(train_dl):.3f} test letter-acc {correct/chars:.3f}")
             for t, p in examples:
                 print("  true:", t, "| pred:", p)
+        sched.step()
         torch.save(model.state_dict(), "copycheck_crnn.pt")  # checkpoint every epoch
 
     print("saved copycheck_crnn.pt - DOWNLOAD THIS FILE before session ends")

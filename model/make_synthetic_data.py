@@ -53,7 +53,13 @@ def render(text):
         for y in (14, 32, 50):
             d.line([(0, y), (W, y)], fill=random.randint(170, 205), width=1)
     font_path = random.choice(FONTS)
-    size = random.randint(30, 42)
+    size = random.randint(28, 38)
+    # shrink font until the whole text fits - label must match the image
+    while size > 18:
+        f0 = ImageFont.truetype(font_path, size)
+        if sum(f0.getlength(c) + 6 for c in text) < W - 60:
+            break
+        size -= 2
     if len(text) > 12:
         size = random.randint(24, 30)
     x = random.randint(8, 30)
@@ -68,8 +74,6 @@ def render(text):
         tile = tile.rotate(random.uniform(-9, 9), resample=Image.BILINEAR, fillcolor=bg)
         img.paste(tile, (x, random.randint(-5, 5)))
         x += int(f.getlength(ch)) + random.randint(1, 6)
-        if x > W - 50:
-            break
     img = img.rotate(random.uniform(-2.5, 2.5), resample=Image.BILINEAR, fillcolor=bg)
     if random.random() < 0.4:
         img = img.filter(ImageFilter.GaussianBlur(random.uniform(0.4, 1.1)))

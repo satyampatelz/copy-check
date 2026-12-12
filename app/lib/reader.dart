@@ -3,8 +3,8 @@
 // so reading works fully offline on the phone.
 
 import 'dart:math';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:image/image.dart' as img;
 import 'package:onnxruntime/onnxruntime.dart';
@@ -38,11 +38,10 @@ class HandwritingReader {
     _session = OrtSession.fromBuffer(raw.buffer.asUint8List(), options);
   }
 
-  // Read one notebook line from photo bytes.
-  Future<Reading> readLine(Uint8List photoBytes) async {
-    await load();
-    final prepared = prepareImage(photoBytes);
-    final input = prepared.input;
+  // Run the model on one prepared line. Every native tensor is
+  // released even when the run fails, so a bad line cannot
+  // leak memory or poison the next line.
+  Reading _runModel(Float32List input, double contentFraction) {
     final tensor = OrtValueTensor.createTensorWithDataList(input, [
       1,
       1,
@@ -50,32 +49,81 @@ class HandwritingReader {
       512,
     ]);
     final runOptions = OrtRunOptions();
-    final outputs = _session!.run(runOptions, {'image': tensor});
-    tensor.release();
-    runOptions.release();
-    final logits = flattenLogits(outputs.first?.value);
-    for (final o in outputs) {
-      o?.release();
+    List<OrtValue?> outputs = const [];
+    try {
+      outputs = _session!.run(runOptions, {'image': tensor});
+      if (outputs.isEmpty) {
+        throw Exception('The reading model gave no answer.');
+      }
+      final logits = flattenLogits(outputs.first?.value);
+      return decodeCtc(logits, contentFraction: contentFraction);
+    } finally {
+      for (final o in outputs) {
+        o?.release();
+      }
+      tensor.release();
+      runOptions.release();
     }
-    return decodeCtc(logits, contentFraction: prepared.contentFraction);
+  }
+
+  // Read one notebook line from photo bytes.
+  Future<Reading> readLine(Uint8List photoBytes) async {
+    await load();
+    // Image work runs off the UI isolate so the app stays smooth.
+    final prepared = await compute(prepareImage, photoBytes);
+    return _runModel(prepared.input, prepared.contentFraction);
   }
 
   // Read a whole notebook page: split into lines first,
-  // then read every line with the same model.
-  Future<List<PageReading>> readPage(Uint8List photoBytes) async {
-    final lines = splitPageIntoLines(photoBytes);
+  // then read every line with the same model. One bad line
+  // never fails the whole page: it comes back empty with its
+  // error noted, and the other lines still read.
+  Future<PageResult> readPage(Uint8List photoBytes) async {
+    await load();
+    final split = await compute(splitPageBytes, photoBytes);
+    // Prepare every strip in one background pass.
+    final prepared = await compute(
+      prepareAll,
+      [for (final line in split.lines) line.stripBytes],
+    );
     final out = <PageReading>[];
-    for (final line in lines) {
-      out.add(PageReading(line, await readLine(line.stripBytes)));
+    for (var i = 0; i < split.lines.length; i++) {
+      try {
+        final p = prepared[i];
+        if (p == null) throw Exception('This line could not be opened.');
+        out.add(PageReading(
+          split.lines[i],
+          _runModel(p.input, p.contentFraction),
+        ));
+      } catch (e) {
+        out.add(PageReading(
+          split.lines[i],
+          const Reading('', []),
+          error: '$e',
+        ));
+      }
+      // Let the UI breathe between model runs.
+      await Future<void>.delayed(Duration.zero);
     }
-    return out;
+    return PageResult(out,
+        totalFound: split.totalFound, maxLines: split.maxLines);
   }
 }
 
 class PageReading {
   final PageLine line;
   final Reading reading;
-  const PageReading(this.line, this.reading);
+  final String? error; // set when this one line could not be read
+  const PageReading(this.line, this.reading, {this.error});
+}
+
+class PageResult {
+  final List<PageReading> readings;
+  final int totalFound; // lines on the page, before the cap
+  final int maxLines;
+  const PageResult(this.readings,
+      {required this.totalFound, required this.maxLines});
+  bool get truncated => totalFound > readings.length;
 }
 
 // Photo -> model input, exactly like training (build_v6.py prep):
@@ -88,7 +136,13 @@ class PageReading {
 // contentFraction = how much of the 512 width the line fills.
 // Letter positions from the model are mapped back with it, so
 // boxes land on the right place in the line strip photo.
-({Float32List input, double contentFraction}) prepareImage(
+class PreparedLine {
+  final Float32List input;
+  final double contentFraction;
+  const PreparedLine(this.input, this.contentFraction);
+}
+
+PreparedLine prepareImage(
   Uint8List photoBytes,
 ) {
   var image = img.decodeImage(photoBytes);
@@ -96,6 +150,14 @@ class PageReading {
     throw Exception('This photo could not be opened. Try another photo.');
   }
   image = img.bakeOrientation(image);
+  // A huge direct photo shrinks first; line strips are already
+  // small, so this does not change page reading.
+  if (image.width > 1600) {
+    image = img.copyResize(image, width: 1600);
+  }
+  if (image.height <= 0 || image.width <= 0) {
+    throw Exception('This photo could not be opened. Try another photo.');
+  }
   image = img.grayscale(image);
   final newWidth = max(32, min(512, (image.width * 48) ~/ image.height));
   final resized = img.copyResize(
@@ -111,16 +173,49 @@ class PageReading {
       out[y * 512 + x] = 1.0 - grey; // ink becomes 1, paper becomes 0
     }
   }
-  return (input: out, contentFraction: newWidth / 512);
+  return PreparedLine(out, newWidth / 512);
 }
 
-// Model output comes as nested lists [1][64][70]. Flatten to 64 rows.
+// Prepare many strips in one background-isolate pass. A strip
+// that fails becomes null instead of failing the whole page.
+List<PreparedLine?> prepareAll(
+  List<Uint8List> strips,
+) {
+  return [
+    for (final strip in strips)
+      () {
+        try {
+          return prepareImage(strip);
+        } catch (_) {
+          return null;
+        }
+      }(),
+  ];
+}
+
+// Model output comes as nested lists [1][64][70]. Flatten to
+// 64 rows, checking the shape so a strange output gives a
+// clear error for that line instead of a crash.
 List<List<double>> flattenLogits(dynamic value) {
-  final batch = value as List;
-  final rows = batch.first as List;
+  if (value is! List || value.isEmpty) {
+    throw const FormatException('Model output is empty.');
+  }
+  final rows = value.first;
+  if (rows is! List || rows.isEmpty) {
+    throw const FormatException('Model output has no steps.');
+  }
   return [
     for (final row in rows)
-      [for (final v in row as List) (v as num).toDouble()],
+      if (row is List && row.isNotEmpty)
+        [
+          for (final v in row)
+            if (v is num && v.isFinite)
+              v.toDouble()
+            else
+              throw const FormatException('Model output is not a number.'),
+        ]
+      else
+        throw const FormatException('Model output row is empty.'),
   ];
 }
 
@@ -132,23 +227,28 @@ Reading decodeCtc(
   List<List<double>> logits, {
   double contentFraction = 1.0,
 }) {
+  final fraction =
+      (contentFraction.isFinite && contentFraction > 0 && contentFraction <= 1)
+          ? contentFraction
+          : 1.0;
   final letters = <ReadLetter>[];
   var previous = 0;
   for (var t = 0; t < logits.length; t++) {
     final row = logits[t];
+    if (row.isEmpty) continue;
     var best = 0;
     for (var i = 1; i < row.length; i++) {
       if (row[i] > row[best]) best = i;
     }
-    if (best != 0 && best != previous) {
+    if (best != 0 && best != previous && best - 1 < modelChars.length) {
       // confidence = softmax probability of the best letter
       final top = row.reduce(max);
       var sum = 0.0;
       for (final v in row) {
         sum += exp(v - top);
       }
-      final confidence = exp(row[best] - top) / sum;
-      final xInStrip = ((t + 0.5) / logits.length) / contentFraction;
+      final confidence = sum > 0 ? exp(row[best] - top) / sum : 0.0;
+      final xInStrip = ((t + 0.5) / logits.length) / fraction;
       letters.add(
         ReadLetter(
           modelChars[best - 1],

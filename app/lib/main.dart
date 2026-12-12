@@ -69,6 +69,9 @@ class _HomePageState extends State<HomePage> {
   bool busy = false;
   String? errorText;
   String? warningText;
+  // Set when the page has more lines than the app checks at
+  // once, so dropped lines are never silent.
+  String? capWarning;
   // True when the pasted correct lines do not match the number
   // of lines found on the page. Marking stays paused (reading
   // only, no red) so lines never silently shift by one.
@@ -97,7 +100,8 @@ class _HomePageState extends State<HomePage> {
   Future<void> pickPhoto(ImageSource source) async {
     try {
       final photo =
-          await ImagePicker().pickImage(source: source, maxWidth: 2400);
+          await ImagePicker()
+          .pickImage(source: source, maxWidth: 2400, maxHeight: 2400);
       if (photo == null || !mounted) return;
       final bytes = await photo.readAsBytes();
       if (!mounted) return;
@@ -111,6 +115,7 @@ class _HomePageState extends State<HomePage> {
         markingBlocked = false;
         errorText = null;
         warningText = null;
+        capWarning = null;
       });
     } catch (e) {
       if (!mounted) return;
@@ -137,10 +142,16 @@ class _HomePageState extends State<HomePage> {
     try {
       final page = await reader.readPage(bytes);
       if (!mounted) return;
-      final newLines = [for (final p in page) LineState(p)];
+      final newLines = [for (final p in page.readings) LineState(p)];
       setState(() {
         lines = newLines;
         busy = false;
+        capWarning = page.truncated
+            ? 'This page has ${page.totalFound} lines. Only the '
+                'first ${page.maxLines} lines are checked here. '
+                'Take a photo of the rest of the page to check '
+                'the remaining lines.'
+            : null;
         if (lines.isEmpty) {
           errorText = 'No writing lines found. Please take a straight, '
               'clear photo of the full page in good light.';
@@ -271,7 +282,7 @@ class _HomePageState extends State<HomePage> {
               PaperCard(
                 child: photoBytes == null
                     ? const EmptyPaper()
-                    : Image.memory(photoBytes!, fit: BoxFit.contain),
+                    : Image.memory(photoBytes!, fit: BoxFit.contain, cacheWidth: 1080),
               ),
               if (photoBytes != null) ...[
                 const SizedBox(height: 14),
@@ -343,6 +354,26 @@ class _HomePageState extends State<HomePage> {
                   ),
                   child: Text(
                     warningText!,
+                    style: const TextStyle(
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.bold,
+                      color: ink,
+                    ),
+                  ),
+                ),
+              ],
+              if (capWarning != null && lines.isNotEmpty) ...[
+                const SizedBox(height: 14),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFFF3D6),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: gold, width: 1.5),
+                  ),
+                  child: Text(
+                    capWarning!,
                     style: const TextStyle(
                       fontSize: 15.5,
                       fontWeight: FontWeight.bold,
@@ -585,6 +616,7 @@ class LineCard extends StatelessWidget {
                 line.pageReading.line.stripBytes,
                 fit: BoxFit.contain,
                 width: double.infinity,
+                cacheWidth: 1080,
               ),
               Positioned.fill(
                 child: CustomPaint(
@@ -597,7 +629,7 @@ class LineCard extends StatelessWidget {
             ],
           ),
           const SizedBox(height: 10),
-          ReadingCard(reading: line.reading),
+          ReadingCard(reading: line.reading, error: line.pageReading.error),
           const SizedBox(height: 12),
           TextField(
             controller: line.controller,
@@ -1048,7 +1080,8 @@ class BoxPainter extends CustomPainter {
 
 class ReadingCard extends StatelessWidget {
   final Reading reading;
-  const ReadingCard({super.key, required this.reading});
+  final String? error;
+  const ReadingCard({super.key, required this.reading, this.error});
 
   @override
   Widget build(BuildContext context) {
@@ -1084,7 +1117,11 @@ class ReadingCard extends StatelessWidget {
           ),
           const SizedBox(height: 7),
           Text(
-            reading.text.isEmpty ? '(nothing could be read)' : reading.text,
+            error != null
+                ? '(this line could not be read - please check it by eye)'
+                : reading.text.isEmpty
+                    ? '(nothing could be read)'
+                    : reading.text,
             style: const TextStyle(
               fontFamily: 'serif',
               fontSize: 26,

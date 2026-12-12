@@ -47,4 +47,141 @@ void main() {
     final bands = findLineBands(fakePage([]));
     expect(bands.length, 0);
   });
+
+  loop2Tests();
+}
+
+// Colour page with word-like blocks, for margin / pencil /
+// shadow / tilt variants. Blocks start at x=110, like writing
+// after a printed margin.
+img.Image colourPage({
+  List<int> rows = const [0, 1, 2, 4],
+  img.Color? ink,
+  bool margin = false,
+  bool shadow = false,
+  int spacing = 70,
+  int blockHeight = 30,
+  int height = 520,
+}) {
+  final page = img.Image(width: 600, height: height);
+  if (shadow) {
+    // Paper dark on the left (grey 140), white on the right.
+    for (var x = 0; x < 600; x++) {
+      final v = 140 + (115 * x ~/ 600);
+      img.fillRect(page,
+          x1: x, y1: 0, x2: x, y2: height - 1, color: img.ColorRgb8(v, v, v));
+    }
+  } else {
+    img.fill(page, color: img.ColorRgb8(255, 255, 255));
+  }
+  if (margin) {
+    // Dark printed red margin, full page height.
+    img.fillRect(page,
+        x1: 70,
+        y1: 0,
+        x2: 73,
+        y2: height - 1,
+        color: img.ColorRgb8(190, 60, 60));
+  }
+  for (final row in rows) {
+    final base = 60 + row * spacing;
+    for (var word = 0; word < 3; word++) {
+      final x = 110 + word * 150;
+      img.fillRect(page,
+          x1: x,
+          y1: base - blockHeight,
+          x2: x + 90,
+          y2: base - 4,
+          color: ink ?? img.ColorRgb8(20, 20, 100));
+    }
+  }
+  return page;
+}
+
+void loop2Tests() {
+  test('dark red margin does not join lines or enter strips', () {
+    final bands = findLineBands(colourPage(margin: true));
+    expect(bands.length, 4);
+    for (final b in bands) {
+      expect(b.left, greaterThan(85));
+    }
+  });
+
+  test('light pencil writing is found', () {
+    final bands = findLineBands(colourPage(ink: img.ColorRgb8(198, 198, 198)));
+    expect(bands.length, 4);
+  });
+
+  test('shadow gradient page still splits into lines', () {
+    final bands = findLineBands(colourPage(shadow: true, margin: true));
+    expect(bands.length, 4);
+  });
+
+  test('tilted page is straightened and splits', () {
+    for (final angle in [3, -4]) {
+      final page = colourPage(margin: true)
+        ..backgroundColor = img.ColorRgb8(255, 255, 255);
+      final tilted = img.copyRotate(page, angle: angle);
+      final bands = findLineBands(tilted);
+      expect(bands.length, 4, reason: 'angle $angle');
+      for (final b in bands) {
+        expect(b.height, lessThan(95), reason: 'angle $angle band $b');
+      }
+    }
+  });
+
+  test('short line among normal lines is kept', () {
+    final page = colourPage(rows: [0, 2, 3]);
+    // One small "7"-like block on row 1.
+    img.fillRect(page,
+        x1: 110,
+        y1: 60 + 70 - 24,
+        x2: 126,
+        y2: 60 + 70 - 4,
+        color: img.ColorRgb8(20, 20, 100));
+    expect(findLineBands(page).length, 4);
+  });
+
+  test('single small line alone is kept', () {
+    final page = img.Image(width: 600, height: 300);
+    img.fill(page, color: img.ColorRgb8(255, 255, 255));
+    img.fillRect(page,
+        x1: 110, y1: 80, x2: 126, y2: 102, color: img.ColorRgb8(20, 20, 100));
+    expect(findLineBands(page).length, 1);
+  });
+
+  test('tightly spaced full lines stay separate', () {
+    final bands = findLineBands(
+        colourPage(rows: [0, 1, 2, 3, 4, 5], spacing: 48, blockHeight: 36));
+    expect(bands.length, 6);
+  });
+
+  test('touching lines split at the valley', () {
+    final page = colourPage(rows: [0, 1, 2, 3], spacing: 46, blockHeight: 38);
+    // Thin descender strokes joining each line to the next.
+    for (var row = 0; row < 3; row++) {
+      final base = 60 + row * 46;
+      img.fillRect(page,
+          x1: 200,
+          y1: base - 4,
+          x2: 202,
+          y2: base + 46 - 38,
+          color: img.ColorRgb8(20, 20, 100));
+    }
+    expect(findLineBands(page).length, 4);
+  });
+
+  test('blank lines between written lines are skipped', () {
+    expect(
+        findLineBands(colourPage(rows: [0, 2, 4, 6], height: 620)).length, 4);
+  });
+
+  test('more than 20 lines reports the true total', () {
+    final page = colourPage(
+        rows: [for (var i = 0; i < 25; i++) i], spacing: 70, height: 1900);
+    final split = splitPage(img.encodePng(page));
+    expect(split.lines.length, 20);
+    expect(split.totalFound, 25);
+    expect(split.truncated, isTrue);
+  });
 }

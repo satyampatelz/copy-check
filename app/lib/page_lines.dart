@@ -1,7 +1,10 @@
 // Full page -> separate notebook lines.
-// Simple classical method: count dark pixels in each row
-// (horizontal projection), rows with writing form bands,
-// each band is one line. No model here, only image maths.
+// Simple classical method: find ink pixels (darker than the
+// paper around them, so light pencil and shadow both work),
+// count ink in each row, rows with writing form bands, each
+// band is one line. Printed red margin, ruled lines and a
+// small photo tilt are removed first. No model here, only
+// image maths. Runs in a background isolate (see reader.dart).
 
 import 'dart:math';
 import 'dart:typed_data';
@@ -23,8 +26,19 @@ class PageLine {
   const PageLine(this.stripBytes, this.band);
 }
 
+// Result of splitting a page. If the page has more lines than
+// the cap, totalFound says how many there really were, so the
+// app can tell the teacher instead of silently dropping lines.
+class PageSplit {
+  final List<PageLine> lines;
+  final int totalFound;
+  final int maxLines;
+  const PageSplit(this.lines, this.totalFound, this.maxLines);
+  bool get truncated => totalFound > lines.length;
+}
+
 // Split a whole page photo into line strips, top to bottom.
-List<PageLine> splitPageIntoLines(Uint8List photoBytes, {int maxLines = 20}) {
+PageSplit splitPage(Uint8List photoBytes, {int maxLines = 20}) {
   var image = img.decodeImage(photoBytes);
   if (image == null) {
     throw Exception('This photo could not be opened. Try another photo.');
@@ -34,41 +48,300 @@ List<PageLine> splitPageIntoLines(Uint8List photoBytes, {int maxLines = 20}) {
   if (image.width > 1400) {
     image = img.copyResize(image, width: 1400);
   }
-  image = img.grayscale(image);
-  final bands = findLineBands(image);
-  return [
-    for (final band in bands.take(maxLines))
-      PageLine(
-        Uint8List.fromList(
-          img.encodePng(
-            img.copyCrop(
-              image,
-              x: band.left,
-              y: band.top,
-              width: band.right - band.left + 1,
-              height: band.height,
+  final processed = _processPage(image);
+  final bands = processed.bands;
+  final page = processed.image;
+  return PageSplit(
+    [
+      for (final band in bands.take(maxLines))
+        PageLine(
+          Uint8List.fromList(
+            img.encodePng(
+              img.copyCrop(
+                page,
+                x: band.left,
+                y: band.top,
+                width: band.right - band.left + 1,
+                height: band.height,
+              ),
             ),
           ),
+          band,
         ),
-        band,
-      ),
-  ];
+    ],
+    bands.length,
+    maxLines,
+  );
 }
 
-// Find writing bands in a grey image. Exported for tests.
-List<LineBand> findLineBands(img.Image image) {
+// Top-level entry so reader.dart can run this with compute().
+PageSplit splitPageBytes(Uint8List photoBytes) => splitPage(photoBytes);
+
+List<PageLine> splitPageIntoLines(Uint8List photoBytes, {int maxLines = 20}) =>
+    splitPage(photoBytes, maxLines: maxLines).lines;
+
+// Find writing bands in a page image. Exported for tests.
+// Bands are in the straightened page's coordinates.
+List<LineBand> findLineBands(img.Image image) => _processPage(image).bands;
+
+// ---- page cleaning + band finding ----
+
+class _Processed {
+  final img.Image image; // cleaned grey page, strips are cut from this
+  final List<LineBand> bands;
+  const _Processed(this.image, this.bands);
+}
+
+_Processed _processPage(img.Image image) {
   final w = image.width;
   final h = image.height;
-  if (w == 0 || h == 0) return [];
+  if (w == 0 || h == 0) return _Processed(image, const []);
 
-  // Dark pixels per row. Ink is dark, paper is light.
+  // Grey values, with the printed red margin whitened first
+  // while colour is still available. Light pink/red print has
+  // red much higher than green/blue; red pen is dark (low
+  // green), so it is kept.
+  var grey = _greyValues(image);
+  var mask = _inkMask(grey, w, h);
+  _removeMarginColumns(grey, mask, w, h);
+
+  // Straighten a tilted photo (up to about 6 degrees). Only
+  // when the tilt is clear, so straight pages stay untouched.
+  final tilt = _estimateTilt(mask, w, h);
+  if (tilt != 0) {
+    grey = _rotateGrey(grey, w, h, -tilt);
+    mask = _inkMask(grey, w, h);
+    _removeMarginColumns(grey, mask, w, h);
+  }
+
+  final bands = _bandsFromMask(mask, w, h);
+
+  // Flatten uneven light: paper becomes white everywhere, so
+  // a shadowed corner reads like the rest of the page. The
+  // strip the teacher sees is this cleaned line.
+  final flat = _flatten(grey, w, h);
+  final cleaned = img.Image.fromBytes(
+    width: w,
+    height: h,
+    bytes: flat.buffer,
+    numChannels: 1,
+  );
+  return _Processed(cleaned, bands);
+}
+
+// Luminance per pixel; printed red margin becomes white.
+Uint8List _greyValues(img.Image image) {
+  final w = image.width;
+  final h = image.height;
+  final grey = Uint8List(w * h);
+  var i = 0;
+  for (var y = 0; y < h; y++) {
+    for (var x = 0; x < w; x++, i++) {
+      final p = image.getPixel(x, y);
+      final r = p.r.toInt();
+      final g = p.g.toInt();
+      final b = p.b.toInt();
+      if (r > 120 && r - g > 35 && r - b > 35 && g > 65) {
+        grey[i] = 255; // printed red margin / pink rule
+      } else {
+        grey[i] = (r * 299 + g * 587 + b * 114) ~/ 1000;
+      }
+    }
+  }
+  return grey;
+}
+
+// Local paper brightness around every pixel (box blur via an
+// integral image). Window is odd and about 51px at page size.
+Float64List _localMean(Uint8List grey, int w, int h, int win) {
+  final integral = Float64List((w + 1) * (h + 1));
+  for (var y = 0; y < h; y++) {
+    var rowSum = 0.0;
+    final srcRow = y * w;
+    final dstRow = (y + 1) * (w + 1);
+    final upRow = y * (w + 1);
+    for (var x = 0; x < w; x++) {
+      rowSum += grey[srcRow + x];
+      integral[dstRow + x + 1] = integral[upRow + x + 1] + rowSum;
+    }
+  }
+  final half = win ~/ 2;
+  final mean = Float64List(w * h);
+  for (var y = 0; y < h; y++) {
+    final y0 = max(0, y - half);
+    final y1 = min(h, y + half + 1);
+    for (var x = 0; x < w; x++) {
+      final x0 = max(0, x - half);
+      final x1 = min(w, x + half + 1);
+      final sum = integral[y1 * (w + 1) + x1] -
+          integral[y0 * (w + 1) + x1] -
+          integral[y1 * (w + 1) + x0] +
+          integral[y0 * (w + 1) + x0];
+      mean[y * w + x] = sum / ((x1 - x0) * (y1 - y0));
+    }
+  }
+  return mean;
+}
+
+// Ink = clearly darker than the paper around it. This catches
+// light pencil (grey ~200 on white paper) and ignores shadow
+// (dark paper, but evenly dark, so not ink).
+Uint8List _inkMask(Uint8List grey, int w, int h) {
+  final mean = _localMean(grey, w, h, 51);
+  final mask = Uint8List(w * h);
+  for (var i = 0; i < grey.length; i++) {
+    if (grey[i] < mean[i] - 25) mask[i] = 1;
+  }
+  return mask;
+}
+
+// A printed margin is a narrow column of ink running almost
+// the whole page height. Whiten such columns (and their
+// neighbours) so the margin never joins lines together or
+// appears inside a line strip. Wide dark areas are shadow or
+// photo edge, not a margin, and are left alone.
+void _removeMarginColumns(Uint8List grey, Uint8List mask, int w, int h) {
+  final colInk = List<int>.filled(w, 0);
+  for (var y = 0; y < h; y++) {
+    final row = y * w;
+    for (var x = 0; x < w; x++) {
+      colInk[x] += mask[row + x];
+    }
+  }
+  var x = 0;
+  while (x < w) {
+    if (colInk[x] <= h * 0.6) {
+      x++;
+      continue;
+    }
+    var end = x;
+    while (end + 1 < w && colInk[end + 1] > h * 0.6) {
+      end++;
+    }
+    if (end - x + 1 <= 10) {
+      for (var c = max(0, x - 1); c <= min(w - 1, end + 1); c++) {
+        for (var y = 0; y < h; y++) {
+          grey[y * w + c] = 255;
+          mask[y * w + c] = 0;
+        }
+      }
+    }
+    x = end + 1;
+  }
+}
+
+// Tilt of the writing in degrees (positive = lines slope down
+// to the right), or 0 when the page is straight enough. Tries
+// angles and keeps the one where ink rows line up sharpest.
+double _estimateTilt(Uint8List mask, int w, int h) {
+  final xs = <int>[];
+  final ys = <int>[];
+  var total = 0;
+  for (var i = 0; i < mask.length; i++) {
+    if (mask[i] == 1) total++;
+  }
+  if (total < 2000) return 0;
+  final stride = max(1, total ~/ 20000);
+  var seen = 0;
+  for (var y = 0; y < h; y++) {
+    final row = y * w;
+    for (var x = 0; x < w; x++) {
+      if (mask[row + x] == 1 && seen++ % stride == 0) {
+        xs.add(x);
+        ys.add(y);
+      }
+    }
+  }
+  final cx = xs.reduce((a, b) => a + b) / xs.length;
+  final cy = ys.reduce((a, b) => a + b) / ys.length;
+
+  double score(double deg) {
+    final t = deg * pi / 180;
+    final s = sin(t);
+    final c = cos(t);
+    final counts = <int, int>{};
+    for (var i = 0; i < xs.length; i++) {
+      final yr = (-(xs[i] - cx) * s + (ys[i] - cy) * c).round();
+      counts[yr] = (counts[yr] ?? 0) + 1;
+    }
+    var sum = 0.0;
+    for (final n in counts.values) {
+      sum += n * n;
+    }
+    return sum;
+  }
+
+  var bestDeg = 0.0;
+  var bestScore = -1.0;
+  for (var deg = -6.0; deg <= 6.01; deg += 0.5) {
+    final sc = score(deg);
+    if (sc > bestScore) {
+      bestScore = sc;
+      bestDeg = deg;
+    }
+  }
+  // Only straighten a clear tilt: at least 1 degree and a
+  // clearly sharper row profile than leaving it alone.
+  if (bestDeg.abs() < 1.0 || bestScore < score(0) * 1.15) return 0;
+  return bestDeg;
+}
+
+// Rotate grey values by [deg] degrees clockwise on screen,
+// same size, white outside the original page.
+Uint8List _rotateGrey(Uint8List grey, int w, int h, double deg) {
+  final t = deg * pi / 180;
+  final c = cos(t);
+  final s = sin(t);
+  final cx = (w - 1) / 2;
+  final cy = (h - 1) / 2;
+  final out = Uint8List(w * h);
+  for (var y = 0; y < h; y++) {
+    final dy = y - cy;
+    for (var x = 0; x < w; x++) {
+      final dx = x - cx;
+      // Inverse map: where this output pixel came from.
+      final srcX = cx + dx * c + dy * s;
+      final srcY = cy - dx * s + dy * c;
+      final x0 = srcX.floor();
+      final y0 = srcY.floor();
+      if (x0 < 0 || y0 < 0 || x0 >= w - 1 || y0 >= h - 1) {
+        out[y * w + x] = 255;
+        continue;
+      }
+      final fx = srcX - x0;
+      final fy = srcY - y0;
+      final i = y0 * w + x0;
+      final v = grey[i] * (1 - fx) * (1 - fy) +
+          grey[i + 1] * fx * (1 - fy) +
+          grey[i + w] * (1 - fx) * fy +
+          grey[i + w + 1] * fx * fy;
+      out[y * w + x] = v.round().clamp(0, 255);
+    }
+  }
+  return out;
+}
+
+// Paper becomes white everywhere; ink keeps its darkness
+// relative to the paper around it.
+Uint8List _flatten(Uint8List grey, int w, int h) {
+  final mean = _localMean(grey, w, h, 81);
+  final out = Uint8List(w * h);
+  for (var i = 0; i < grey.length; i++) {
+    out[i] = (grey[i] - mean[i] + 250).round().clamp(0, 255);
+  }
+  return out;
+}
+
+List<LineBand> _bandsFromMask(Uint8List mask, int w, int h) {
+  // Ink pixels per row, and leftmost/rightmost ink per row.
   final rowInk = List<int>.filled(h, 0);
   final rowLeft = List<int>.filled(h, w);
   final rowRight = List<int>.filled(h, -1);
   for (var y = 0; y < h; y++) {
+    final row = y * w;
     var count = 0;
     for (var x = 0; x < w; x++) {
-      if (image.getPixel(x, y).r < 165) {
+      if (mask[row + x] == 1) {
         count++;
         if (x < rowLeft[y]) rowLeft[y] = x;
         if (x > rowRight[y]) rowRight[y] = x;
@@ -77,7 +350,7 @@ List<LineBand> findLineBands(img.Image image) {
     rowInk[y] = count;
   }
 
-  // Ruled notebook lines: a thin row that is dark across almost
+  // Ruled notebook lines: a thin row that is ink across almost
   // the whole page is a printed rule, not writing. Ignore such
   // rows so rules do not join every line into one big band.
   var y = 0;
@@ -98,8 +371,8 @@ List<LineBand> findLineBands(img.Image image) {
     }
   }
 
-  // A row has writing if it holds more than a few dark pixels.
-  final minRowInk = max(3, (w * 0.004).round());
+  // A row has writing if it holds more than a few ink pixels.
+  final minRowInk = max(2, (w * 0.002).round());
   final bands = <List<int>>[]; // [top, bottom, inkPixels]
   y = 0;
   while (y < h) {
@@ -117,21 +390,28 @@ List<LineBand> findLineBands(img.Image image) {
   }
   if (bands.isEmpty) return [];
 
-  // Drop tiny noise specks: very short bands with almost no ink.
-  bands.removeWhere((b) => b[1] - b[0] + 1 < 4 || b[2] < w * 0.02);
+  // Drop tiny noise specks. Limits stay low so a short line
+  // like "a" or "7" is kept.
+  bands.removeWhere((b) => b[1] - b[0] + 1 < 3 || b[2] < max(12, w * 0.006));
   if (bands.isEmpty) return [];
 
-  // Join bands that are close together: dots of i, matras and
-  // descenders can split one written line into two bands.
-  // The join gap grows with normal line height, but stays small
-  // compared with the gap between two notebook lines.
+  // Join pieces of one written line: dots of i, matras and
+  // descenders can split a line into two bands. A small piece
+  // close to a line joins it, but two full lines close
+  // together (tight notebook ruling) stay separate.
   final heights = [for (final b in bands) b[1] - b[0] + 1]..sort();
   final medianHeight = heights[heights.length ~/ 2];
   final joinGap = max(5, min(26, (medianHeight * 0.55).round()));
+  final smallGap = max(4, (medianHeight * 0.15).round());
   final merged = <List<int>>[bands.first];
   for (final band in bands.skip(1)) {
     final last = merged.last;
-    if (band[0] - last[1] - 1 <= joinGap) {
+    final gap = band[0] - last[1] - 1;
+    final lastHeight = last[1] - last[0] + 1;
+    final bandHeight = band[1] - band[0] + 1;
+    if (gap <= joinGap &&
+        (min(lastHeight, bandHeight) <= medianHeight * 0.6 ||
+            gap <= smallGap)) {
       last[1] = band[1];
       last[2] += band[2];
     } else {
@@ -139,11 +419,25 @@ List<LineBand> findLineBands(img.Image image) {
     }
   }
 
+  // Lines that touch each other form one tall band. Split a
+  // tall band at its weakest row (the valley between lines),
+  // again and again, until pieces are line-sized.
+  final pieces = <List<int>>[];
+  for (final band in merged) {
+    for (final piece in _splitTall(band[0], band[1], rowInk, w, minRowInk)) {
+      var ink = 0;
+      for (var r = piece[0]; r <= piece[1]; r++) {
+        ink += rowInk[r];
+      }
+      pieces.add([piece[0], piece[1], ink]);
+    }
+  }
+
   // Final filter + padding so letters are not cut at the edge.
   final result = <LineBand>[];
-  for (final band in merged) {
+  for (final band in pieces) {
     final height = band[1] - band[0] + 1;
-    if (height < 8 || band[2] < w * 0.03) continue;
+    if (height < 6 || band[2] < max(20, w * 0.008)) continue;
     var left = w, right = -1;
     for (var r = band[0]; r <= band[1]; r++) {
       if (rowRight[r] >= 0 && rowInk[r] > 0) {
@@ -152,6 +446,23 @@ List<LineBand> findLineBands(img.Image image) {
       }
     }
     if (right < 0) continue;
+    // Trim stray specks / margin remnants at the edges: an
+    // edge column with almost no ink in this band is not part
+    // of the first or last letter.
+    final colInk = List<int>.filled(w, 0);
+    for (var r = band[0]; r <= band[1]; r++) {
+      final row = r * w;
+      for (var x = left; x <= right; x++) {
+        colInk[x] += mask[row + x];
+      }
+    }
+    final need = max(3, (height * 0.06).round());
+    while (left < right && colInk[left] < need) {
+      left++;
+    }
+    while (right > left && colInk[right] < need) {
+      right--;
+    }
     final padY = max(4, (height * 0.28).round());
     final padX = max(8, ((right - left) * 0.03).round());
     result.add(
@@ -164,4 +475,43 @@ List<LineBand> findLineBands(img.Image image) {
     );
   }
   return result;
+}
+
+// Split [top, bottom] at weak valley rows while it is much
+// taller than one written line.
+List<List<int>> _splitTall(
+    int top, int bottom, List<int> rowInk, int w, int minRowInk) {
+  final height = bottom - top + 1;
+  if (height <= max(90, w * 0.10)) {
+    return [
+      [top, bottom]
+    ];
+  }
+  final inkRows = [
+    for (var r = top; r <= bottom; r++)
+      if (rowInk[r] > 0) rowInk[r]
+  ]..sort();
+  if (inkRows.isEmpty) {
+    return [
+      [top, bottom]
+    ];
+  }
+  final medianRowInk = inkRows[inkRows.length ~/ 2];
+  final lo = top + (height * 0.25).round();
+  final hi = top + (height * 0.75).round();
+  var valley = lo;
+  for (var r = lo; r <= hi; r++) {
+    if (rowInk[r] < rowInk[valley]) valley = r;
+  }
+  if (rowInk[valley] <= max(minRowInk * 2, medianRowInk * 0.18) &&
+      valley - top >= 25 &&
+      bottom - valley >= 25) {
+    return [
+      ..._splitTall(top, valley - 1, rowInk, w, minRowInk),
+      ..._splitTall(valley + 1, bottom, rowInk, w, minRowInk),
+    ];
+  }
+  return [
+    [top, bottom]
+  ];
 }

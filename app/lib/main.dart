@@ -447,13 +447,13 @@ class _HeaderState extends State<Header>
               begin: Alignment(-1 + t, -1),
               end: Alignment(1 - t, 1),
               colors: const [
-                Color(0xFF04211D),
-                Color(0xFF021512),
-                Color(0xFF031B17),
+                Color(0xFF0A1210),
+                Color(0xFF060A09),
+                Color(0xFF050807),
               ],
             ),
             borderRadius: BorderRadius.circular(24),
-            border: Border.all(color: const Color(0xFF14594D), width: 1),
+            border: Border.all(color: const Color(0xFF1E3A34), width: 1),
           ),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(22),
@@ -533,58 +533,56 @@ class HeaderPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    // Dark flowing silk: layered teal ribbons drifting slowly,
-    // like deep water under light. Few blurred paths, phone-safe.
-    final phase = t * math.pi * 2;
-    for (var i = 0; i < 9; i++) {
-      final seed = i * 1.37;
-      final baseY = size.height * (0.08 + i * 0.115);
-      final amp = 16.0 + (i % 3) * 9;
-      final path = Path();
-      for (var x = -20.0; x <= size.width + 20; x += 8) {
-        final y = baseY +
-            math.sin(x / 95 + phase * 0.55 + seed) * amp +
-            math.sin(x / 41 - phase * 0.35 + seed * 2) * amp * 0.35;
-        if (x == -20) {
-          path.moveTo(x, y);
-        } else {
-          path.lineTo(x, y);
-        }
-      }
-      final glow = 0.5 + 0.5 * math.sin(phase * 0.7 + seed);
-      final colour = i % 3 == 0
-          ? const Color(0xFF19C2A6)
-          : (i % 3 == 1 ? const Color(0xFF0E7C6B) : const Color(0xFF25E0C0));
-      // Wide soft fold, then a brighter thin crest on top.
-      canvas.drawPath(
-        path,
+    // Voice AI Care stat-card style: dark card, teal dot grid,
+    // soft glow drifting in the top-right, faint ghost number.
+    final pulse = 0.5 + 0.5 * math.sin(t * math.pi * 2);
+
+    // Soft teal glow, top-right corner, slowly drifting.
+    final glowCentre = Offset(
+      size.width - 30 - 26 * t,
+      6 + 14 * pulse,
+    );
+    for (var i = 4; i >= 1; i--) {
+      canvas.drawCircle(
+        glowCentre,
+        34.0 * i,
         Paint()
-          ..color = colour.withOpacity(0.10 + 0.10 * glow)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 26 + 14 * glow
-          ..strokeCap = StrokeCap.round
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 14),
-      );
-      canvas.drawPath(
-        path,
-        Paint()
-          ..color = colour.withOpacity(0.16 + 0.22 * glow)
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 5
-          ..strokeCap = StrokeCap.round
-          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5),
+          ..color = const Color(0xFF14B8A6)
+              .withOpacity(0.028 + 0.016 * pulse),
       );
     }
-    // Deep vignette so the white title stays clear.
-    canvas.drawRect(
-      Offset.zero & size,
-      Paint()
-        ..shader = const RadialGradient(
-          center: Alignment.center,
-          radius: 0.95,
-          colors: [Color(0x00000000), Color(0x59000000)],
-        ).createShader(Offset.zero & size),
-    );
+
+    // Teal dot grid over the whole card, gentle glow pulse.
+    const gap = 17.0;
+    for (var x = gap; x < size.width; x += gap) {
+      for (var y = gap; y < size.height; y += gap) {
+        final wave = 0.5 +
+            0.5 * math.sin(t * math.pi * 2 + (x + y) / 90);
+        final nearGlow = 1 -
+            (Offset(x, y) - glowCentre).distance / (size.width * 0.9);
+        final alpha = (0.10 + 0.16 * wave + 0.30 * nearGlow.clamp(0, 1))
+            .clamp(0.0, 0.75);
+        canvas.drawCircle(
+          Offset(x, y),
+          1.7 + 0.7 * wave,
+          Paint()..color = const Color(0xFF2DD4BF).withOpacity(alpha),
+        );
+      }
+    }
+
+    // Big faint ghost number, top-right.
+    final ghost = TextPainter(
+      text: const TextSpan(
+        text: '01',
+        style: TextStyle(
+          fontSize: 86,
+          fontWeight: FontWeight.w900,
+          color: Color(0x1A2DD4BF),
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    ghost.paint(canvas, Offset(size.width - ghost.width - 14, 2));
   }
 
   @override

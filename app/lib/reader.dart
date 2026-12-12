@@ -9,6 +9,8 @@ import 'package:flutter/services.dart';
 import 'package:image/image.dart' as img;
 import 'package:onnxruntime/onnxruntime.dart';
 
+import 'page_lines.dart';
+
 const modelChars =
     "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+-x= .,!?'-";
 
@@ -56,6 +58,23 @@ class HandwritingReader {
     }
     return decodeCtc(logits);
   }
+
+  // Read a whole notebook page: split into lines first,
+  // then read every line with the same model.
+  Future<List<PageReading>> readPage(Uint8List photoBytes) async {
+    final lines = splitPageIntoLines(photoBytes);
+    final out = <PageReading>[];
+    for (final line in lines) {
+      out.add(PageReading(line, await readLine(line.stripBytes)));
+    }
+    return out;
+  }
+}
+
+class PageReading {
+  final PageLine line;
+  final Reading reading;
+  const PageReading(this.line, this.reading);
 }
 
 // Photo -> model input: crop to the writing, grey, 512x48, ink = 1.

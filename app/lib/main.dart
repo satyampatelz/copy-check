@@ -6,8 +6,9 @@ import 'checker.dart';
 import 'reader.dart';
 
 // Copy Check - real offline handwriting checking.
-// Photo a notebook line, the model inside the app reads it,
-// wrong letters get a red box. No internet needed.
+// Photo a whole notebook page, the app finds every line,
+// reads each line with the model inside the app, and puts
+// a red box on wrong letters. No internet needed.
 
 const ink = Color(0xFF17263B);
 const deepTeal = Color(0xFF0B4F45);
@@ -54,6 +55,16 @@ const samples = <Sample>[
   Sample('Wrong maths', 'assets/sample4.png', '8x7=56'),
 ];
 
+// One line found on the page, with its own correct-text box.
+class LineState {
+  final PageReading pageReading;
+  final controller = TextEditingController();
+  List<LetterResult> results = [];
+  MathsResult? maths;
+  LineState(this.pageReading);
+  Reading get reading => pageReading.reading;
+}
+
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
   @override
@@ -62,37 +73,52 @@ class HomePage extends StatefulWidget {
 
 class _HomePageState extends State<HomePage> {
   final reader = HandwritingReader();
-  final referenceController = TextEditingController();
+  final pasteController = TextEditingController();
   Uint8List? photoBytes;
-  Reading? reading;
-  List<LetterResult> results = [];
-  MathsResult? maths;
+  List<LineState> lines = [];
   bool busy = false;
   String? errorText;
 
+  @override
+  void dispose() {
+    pasteController.dispose();
+    for (final line in lines) {
+      line.controller.dispose();
+    }
+    super.dispose();
+  }
+
   Future<void> useSample(Sample sample) async {
     final data = await rootBundle.load(sample.asset);
-    referenceController.text = sample.reference;
-    await readPhoto(data.buffer.asUint8List());
+    await readPhoto(data.buffer.asUint8List(), sampleReference: sample.reference);
   }
 
   Future<void> pickPhoto(ImageSource source) async {
-    final photo = await ImagePicker().pickImage(source: source, maxWidth: 2000);
+    final photo = await ImagePicker().pickImage(source: source, maxWidth: 2400);
     if (photo == null) return;
     await readPhoto(await photo.readAsBytes());
   }
 
-  Future<void> readPhoto(Uint8List bytes) async {
+  Future<void> readPhoto(Uint8List bytes, {String? sampleReference}) async {
     setState(() {
       busy = true;
       errorText = null;
       photoBytes = bytes;
+      lines = [];
     });
     try {
-      final result = await reader.readLine(bytes);
+      final page = await reader.readPage(bytes);
+      final newLines = [for (final p in page) LineState(p)];
+      if (sampleReference != null && newLines.isNotEmpty) {
+        newLines.first.controller.text = sampleReference;
+      }
       setState(() {
-        reading = result;
+        lines = newLines;
         busy = false;
+        if (lines.isEmpty) {
+          errorText = 'No writing lines found. Please take a straight, '
+              'clear photo of the full page in good light.';
+        }
       });
       runCheck();
     } catch (e) {
@@ -103,18 +129,27 @@ class _HomePageState extends State<HomePage> {
     }
   }
 
+  // Teacher pastes all correct lines at once, one per row.
+  void applyPastedText() {
+    final rows = pasteController.text.split('\n');
+    for (var i = 0; i < lines.length; i++) {
+      lines[i].controller.text = i < rows.length ? rows[i].trim() : '';
+    }
+    runCheck();
+  }
+
   void runCheck() {
-    final reference = referenceController.text.trim();
-    final text = reading?.text.trim() ?? '';
     setState(() {
-      results = compareLetters(
-        reference,
-        text,
-        confidences: [
-          for (final l in reading?.letters ?? <ReadLetter>[]) l.confidence,
-        ],
-      );
-      maths = checkMaths(text) ?? checkMaths(reference);
+      for (final line in lines) {
+        final reference = line.controller.text.trim();
+        final text = line.reading.text.trim();
+        line.results = compareLetters(
+          reference,
+          text,
+          confidences: [for (final l in line.reading.letters) l.confidence],
+        );
+        line.maths = checkMaths(text) ?? checkMaths(reference);
+      }
     });
   }
 
@@ -129,11 +164,12 @@ class _HomePageState extends State<HomePage> {
             children: [
               const Header(),
               const SizedBox(height: 20),
-              const StepTitle(number: '1', text: 'Photo the notebook line'),
+              const StepTitle(number: '1', text: 'Photo the full page'),
               const SizedBox(height: 6),
               const Text(
-                'One straight line, good light. The app reads it on '
-                'the phone itself - no internet.',
+                'Whole notebook page, straight photo, good light. '
+                'The app finds every line and reads it on the phone '
+                'itself - no internet.',
                 style: TextStyle(fontSize: 14.5, height: 1.4, color: ink),
               ),
               const SizedBox(height: 14),
@@ -187,20 +223,7 @@ class _HomePageState extends State<HomePage> {
               PaperCard(
                 child: photoBytes == null
                     ? const EmptyPaper()
-                    : Stack(
-                        children: [
-                          Image.memory(photoBytes!, fit: BoxFit.contain),
-                          if (reading != null)
-                            Positioned.fill(
-                              child: CustomPaint(
-                                painter: BoxPainter(
-                                  reading: reading!,
-                                  results: results,
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
+                    : Image.memory(photoBytes!, fit: BoxFit.contain),
               ),
               if (busy) ...[
                 const SizedBox(height: 14),
@@ -216,7 +239,7 @@ class _HomePageState extends State<HomePage> {
                     ),
                     SizedBox(width: 12),
                     Text(
-                      'Reading the handwriting...',
+                      'Finding lines and reading the page...',
                       style: TextStyle(fontSize: 15, color: ink),
                     ),
                   ],
@@ -229,43 +252,202 @@ class _HomePageState extends State<HomePage> {
                   style: const TextStyle(fontSize: 14.5, color: red),
                 ),
               ],
-              if (reading != null) ...[
-                const SizedBox(height: 16),
-                ReadingCard(reading: reading!),
-                const SizedBox(height: 22),
-                const StepTitle(number: '2', text: 'Type the correct text'),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: referenceController,
-                  onChanged: (_) => runCheck(),
-                  style: const TextStyle(fontSize: 17, color: ink),
-                  decoration: InputDecoration(
-                    labelText: 'Correct text',
-                    hintText: 'For example: apple mango  or  12+5=17',
-                    filled: true,
-                    fillColor: cream,
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide: const BorderSide(color: Color(0xFFD8C9A3)),
-                    ),
-                    enabledBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide: const BorderSide(color: Color(0xFFD8C9A3)),
-                    ),
-                    focusedBorder: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(14),
-                      borderSide: const BorderSide(color: teal, width: 2),
-                    ),
+              if (lines.isNotEmpty) ...[
+                const SizedBox(height: 18),
+                Text(
+                  lines.length == 1
+                      ? '1 line found on this page'
+                      : '${lines.length} lines found on this page',
+                  style: const TextStyle(
+                    fontFamily: 'serif',
+                    fontSize: 19,
+                    fontWeight: FontWeight.bold,
+                    color: ink,
                   ),
                 ),
-                const SizedBox(height: 22),
-                const StepTitle(number: '3', text: 'Result'),
+                const SizedBox(height: 12),
+                const StepTitle(number: '2', text: 'Type the correct text'),
+                const SizedBox(height: 6),
+                const Text(
+                  'Type under each line below, or paste all lines '
+                  'here at once - one line per row, top to bottom.',
+                  style: TextStyle(fontSize: 14, height: 1.4, color: ink),
+                ),
                 const SizedBox(height: 10),
-                ResultCard(results: results, maths: maths),
+                TextField(
+                  controller: pasteController,
+                  maxLines: 5,
+                  style: const TextStyle(fontSize: 16, color: ink),
+                  decoration: correctTextDecoration(
+                    'Paste correct lines here',
+                    'apple mango\ncat dog\n12+5=17',
+                  ),
+                ),
+                const SizedBox(height: 10),
+                BigButton(
+                  icon: Icons.content_paste_rounded,
+                  label: 'Use pasted lines',
+                  colors: const [brightTeal, deepTeal],
+                  onPressed: applyPastedText,
+                ),
+                const SizedBox(height: 20),
+                const StepTitle(number: '3', text: 'Page result'),
+                const SizedBox(height: 10),
+                PageSummary(lines: lines),
+                const SizedBox(height: 14),
+                for (var i = 0; i < lines.length; i++) ...[
+                  LineCard(
+                    number: i + 1,
+                    line: lines[i],
+                    onChanged: runCheck,
+                  ),
+                  const SizedBox(height: 14),
+                ],
               ],
             ],
           ),
         ),
+      ),
+    );
+  }
+}
+
+InputDecoration correctTextDecoration(String label, String hint) {
+  return InputDecoration(
+    labelText: label,
+    hintText: hint,
+    filled: true,
+    fillColor: cream,
+    border: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(14),
+      borderSide: const BorderSide(color: Color(0xFFD8C9A3)),
+    ),
+    enabledBorder: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(14),
+      borderSide: const BorderSide(color: Color(0xFFD8C9A3)),
+    ),
+    focusedBorder: OutlineInputBorder(
+      borderRadius: BorderRadius.circular(14),
+      borderSide: const BorderSide(color: teal, width: 2),
+    ),
+  );
+}
+
+// Whole-page totals across every line.
+class PageSummary extends StatelessWidget {
+  final List<LineState> lines;
+  const PageSummary({super.key, required this.lines});
+
+  @override
+  Widget build(BuildContext context) {
+    var correct = 0, wrong = 0, uncertain = 0;
+    for (final line in lines) {
+      for (final r in line.results) {
+        if (r.state == LetterState.correct) correct++;
+        if (r.state == LetterState.uncertain) uncertain++;
+        if (r.state == LetterState.wrong ||
+            r.state == LetterState.missing ||
+            r.state == LetterState.extra) {
+          wrong++;
+        }
+      }
+    }
+    return PaperCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text(
+            'WHOLE PAGE',
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.bold,
+              letterSpacing: 1.4,
+              color: amber,
+            ),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              ScorePill(label: 'Correct', count: correct, color: green),
+              const SizedBox(width: 8),
+              ScorePill(label: 'Wrong', count: wrong, color: red),
+              const SizedBox(width: 8),
+              ScorePill(label: 'Not sure', count: uncertain, color: amber),
+            ],
+          ),
+          const SizedBox(height: 10),
+          const Text(
+            'Green is correct. Red box is wrong. Amber means the app '
+            'is not sure - teacher, please see this letter.',
+            style: TextStyle(fontSize: 13.5, height: 1.4, color: ink),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+// One found line: strip photo with boxes, app reading,
+// correct-text box, letter result and maths check.
+class LineCard extends StatelessWidget {
+  final int number;
+  final LineState line;
+  final VoidCallback onChanged;
+  const LineCard({
+    super.key,
+    required this.number,
+    required this.line,
+    required this.onChanged,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return PaperCard(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            'LINE $number',
+            style: const TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.bold,
+              letterSpacing: 1.4,
+              color: amber,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Stack(
+            children: [
+              Image.memory(
+                line.pageReading.line.stripBytes,
+                fit: BoxFit.contain,
+                width: double.infinity,
+              ),
+              Positioned.fill(
+                child: CustomPaint(
+                  painter: BoxPainter(
+                    reading: line.reading,
+                    results: line.results,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          ReadingCard(reading: line.reading),
+          const SizedBox(height: 12),
+          TextField(
+            controller: line.controller,
+            onChanged: (_) => onChanged(),
+            style: const TextStyle(fontSize: 17, color: ink),
+            decoration: correctTextDecoration(
+              'Correct text for line $number',
+              'For example: apple mango  or  12+5=17',
+            ),
+          ),
+          const SizedBox(height: 12),
+          ResultCard(results: line.results, maths: line.maths),
+        ],
       ),
     );
   }
@@ -347,7 +529,7 @@ class Header extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           const Text(
-            'Photograph a notebook line. The app reads the handwriting, '
+            'Photograph a whole notebook page. The app finds every line, reads the handwriting, '
             'puts a red box on wrong letters, and checks maths itself.',
             style: TextStyle(
               fontSize: 14.5,
@@ -602,7 +784,7 @@ class EmptyPaper extends StatelessWidget {
             child: Padding(
               padding: EdgeInsets.only(left: 26),
               child: Text(
-                'Your notebook line will appear here',
+                'Your notebook page will appear here',
                 style: TextStyle(
                   fontFamily: 'serif',
                   fontSize: 16,

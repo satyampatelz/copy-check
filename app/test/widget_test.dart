@@ -10,7 +10,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
 
     expect(find.text('Copy Check'), findsOneWidget);
-    expect(find.text('Notebook page checking'), findsOneWidget);
+    expect(find.text('NOTEBOOK PAGE CHECKING'), findsOneWidget);
     expect(find.text('Camera'), findsOneWidget);
     expect(find.text('Gallery'), findsOneWidget);
     expect(find.textContaining('Correct'), findsWidgets);

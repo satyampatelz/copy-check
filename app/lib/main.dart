@@ -424,7 +424,7 @@ class _HeaderState extends State<Header>
     super.initState();
     _anim = AnimationController(
       vsync: this,
-      duration: const Duration(seconds: 6),
+      duration: const Duration(seconds: 14),
     )..repeat(reverse: true);
   }
 
@@ -447,13 +447,13 @@ class _HeaderState extends State<Header>
               begin: Alignment(-1 + t, -1),
               end: Alignment(1 - t, 1),
               colors: const [
-                Color(0xFF177E6B),
-                Color(0xFF0B4F45),
-                Color(0xFF06332C),
+                Color(0xFF04211D),
+                Color(0xFF021512),
+                Color(0xFF031B17),
               ],
             ),
             borderRadius: BorderRadius.circular(24),
-            border: Border.all(color: const Color(0xFFE3B94E), width: 2),
+            border: Border.all(color: const Color(0xFF14594D), width: 1),
           ),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(22),
@@ -469,9 +469,9 @@ class _HeaderState extends State<Header>
                       _ShineTitle(t: t),
                       const SizedBox(height: 8),
                       const Text(
-                        'Notebook page checking',
+                        'NOTEBOOK PAGE CHECKING',
                         textAlign: TextAlign.center,
-                        style: TextStyle(fontSize: 17, color: Colors.white),
+                        style: TextStyle(fontSize: 12, letterSpacing: 3, color: Color(0xFF9FE8D5)),
                       ),
                     ],
                   ),
@@ -500,9 +500,9 @@ class _ShineTitle extends StatelessWidget {
           begin: Alignment(shift - 0.6, 0),
           end: Alignment(shift + 0.6, 0),
           colors: const [
-            Color(0xFFF6CE6B),
-            Color(0xFFFFF3C4),
-            Color(0xFFF6CE6B),
+            Color(0xFFFFFFFF),
+            Color(0xFFBFF5E6),
+            Color(0xFFFFFFFF),
           ],
           stops: const [0.35, 0.5, 0.65],
         ).createShader(bounds);
@@ -515,9 +515,9 @@ class _ShineTitle extends StatelessWidget {
           fontWeight: FontWeight.w900,
           color: Colors.white,
           shadows: [
-            Shadow(color: Color(0xFF8A5A00), offset: Offset(0, 2)),
-            Shadow(color: Color(0xFF6B4300), offset: Offset(0, 4)),
-            Shadow(color: Color(0x66000000), offset: Offset(0, 6), blurRadius: 6),
+            Shadow(color: Color(0xFF0E6B5A), offset: Offset(0, 2)),
+            Shadow(color: Color(0xFF083F35), offset: Offset(0, 4)),
+            Shadow(color: Color(0x99000000), offset: Offset(0, 6), blurRadius: 8),
           ],
         ),
       ),
@@ -533,44 +533,58 @@ class HeaderPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    void orb(double x, double y, double r, Color colour) {
-      for (var i = 3; i >= 1; i--) {
-        canvas.drawCircle(
-          Offset(x, y),
-          r * i / 3,
-          Paint()..color = colour.withOpacity(colour.opacity * (4 - i) / 6),
-        );
-      }
-    }
-
-    orb(-20 + 110 * t, -30, 95, const Color(0x40F6CE6B));
-    orb(size.width + 10 - 80 * t, size.height + 35, 110, const Color(0x382AA58D));
-    orb(60 + 150 * (1 - t), size.height + 25, 70, const Color(0x30FFFFFF));
-
-    // Two slow wave lines near the bottom.
-    for (var wave = 0; wave < 2; wave++) {
+    // Dark flowing silk: layered teal ribbons drifting slowly,
+    // like deep water under light. Few blurred paths, phone-safe.
+    final phase = t * math.pi * 2;
+    for (var i = 0; i < 9; i++) {
+      final seed = i * 1.37;
+      final baseY = size.height * (0.08 + i * 0.115);
+      final amp = 16.0 + (i % 3) * 9;
       final path = Path();
-      final baseY = size.height - 16 - wave * 13;
-      final amp = 5.0 + wave * 2;
-      final phase = t * math.pi * 2 + wave * 1.4;
-      for (var x = 0.0; x <= size.width; x += 6) {
-        final y = baseY + math.sin(x / 55 + phase) * amp;
-        if (x == 0) {
+      for (var x = -20.0; x <= size.width + 20; x += 8) {
+        final y = baseY +
+            math.sin(x / 95 + phase * 0.55 + seed) * amp +
+            math.sin(x / 41 - phase * 0.35 + seed * 2) * amp * 0.35;
+        if (x == -20) {
           path.moveTo(x, y);
         } else {
           path.lineTo(x, y);
         }
       }
+      final glow = 0.5 + 0.5 * math.sin(phase * 0.7 + seed);
+      final colour = i % 3 == 0
+          ? const Color(0xFF19C2A6)
+          : (i % 3 == 1 ? const Color(0xFF0E7C6B) : const Color(0xFF25E0C0));
+      // Wide soft fold, then a brighter thin crest on top.
       canvas.drawPath(
         path,
         Paint()
-          ..color = wave == 0
-              ? const Color(0x55F6CE6B)
-              : const Color(0x332AA58D)
+          ..color = colour.withOpacity(0.10 + 0.10 * glow)
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.6,
+          ..strokeWidth = 26 + 14 * glow
+          ..strokeCap = StrokeCap.round
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 14),
+      );
+      canvas.drawPath(
+        path,
+        Paint()
+          ..color = colour.withOpacity(0.16 + 0.22 * glow)
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 5
+          ..strokeCap = StrokeCap.round
+          ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 5),
       );
     }
+    // Deep vignette so the white title stays clear.
+    canvas.drawRect(
+      Offset.zero & size,
+      Paint()
+        ..shader = const RadialGradient(
+          center: Alignment.center,
+          radius: 0.95,
+          colors: [Color(0x00000000), Color(0x59000000)],
+        ).createShader(Offset.zero & size),
+    );
   }
 
   @override

@@ -118,7 +118,7 @@ void loop2Tests() {
   });
 
   test('tilted page is straightened and splits', () {
-    for (final angle in [3, -4]) {
+    for (final angle in [3, -4, 9, -10]) {
       final page = colourPage(margin: true)
         ..backgroundColor = img.ColorRgb8(255, 255, 255);
       final tilted = img.copyRotate(page, angle: angle);

@@ -105,7 +105,8 @@ _Processed _processPage(img.Image image) {
   var mask = _inkMask(grey, w, h);
   _removeMarginColumns(grey, mask, w, h);
 
-  // Straighten a tilted photo (up to about 6 degrees). Only
+  // Straighten a tilted photo (up to about 12 degrees; a
+  // phone photo is often more than 6 degrees off). Only
   // when the tilt is clear, so straight pages stay untouched.
   final tilt = _estimateTilt(mask, w, h);
   if (tilt != 0) {
@@ -278,7 +279,7 @@ double _estimateTilt(Uint8List mask, int w, int h) {
 
   var bestDeg = 0.0;
   var bestScore = -1.0;
-  for (var deg = -6.0; deg <= 6.01; deg += 0.5) {
+  for (var deg = -12.0; deg <= 12.01; deg += 0.5) {
     final sc = score(deg);
     if (sc > bestScore) {
       bestScore = sc;

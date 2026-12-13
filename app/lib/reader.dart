@@ -161,7 +161,12 @@ PreparedLine prepareImage(
   if (image.height <= 0 || image.width <= 0) {
     throw Exception('This photo could not be opened. Try another photo.');
   }
-  image = img.grayscale(image);
+  // Do NOT call img.grayscale() here. Line strips are already
+  // 1-channel grey PNGs, and grayscale() on a 1-channel image
+  // treats green/blue as 0, so white paper (255) becomes
+  // 0.299*255 = 76. The model then saw grey paper everywhere
+  // (ink value 0.70 instead of 0) and read only "M" on the
+  // phone. Grey is worked out by hand below instead.
   final newWidth = max(32, min(512, (image.width * 48) ~/ image.height));
   final resized = img.copyResize(
     image,
@@ -172,8 +177,13 @@ PreparedLine prepareImage(
   final out = Float32List(512 * 48); // paper = 0 everywhere first
   for (var y = 0; y < 48; y++) {
     for (var x = 0; x < newWidth; x++) {
-      final grey = resized.getPixel(x, y).r.toDouble() / 255.0;
-      out[y * 512 + x] = 1.0 - grey; // ink becomes 1, paper becomes 0
+      final p = resized.getPixel(x, y);
+      // 1-channel strip: the channel itself is the grey value.
+      // Colour photo: normal luminance from red/green/blue.
+      final greyValue = resized.numChannels == 1
+          ? p.r.toDouble()
+          : (p.r * 299 + p.g * 587 + p.b * 114) / 1000.0;
+      out[y * 512 + x] = 1.0 - greyValue / 255.0; // ink 1, paper 0
     }
   }
   return PreparedLine(out, newWidth / 512);

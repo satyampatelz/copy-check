@@ -1,7 +1,49 @@
+import 'dart:typed_data';
+
 import 'package:copy_check/reader.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:image/image.dart' as img;
 
 void main() {
+  group('prepareImage pixel values (phone "M" bug lock)', () {
+    // White paper with a black block, as a 1-channel grey PNG
+    // (exactly what page_lines.dart hands to prepareImage) and
+    // as a colour PNG. Paper must become 0 and ink 1. The old
+    // img.grayscale() call turned 1-channel white paper into
+    // grey 76, so paper read 0.70 and the model read only "M".
+    Uint8List pagePng(int channels) {
+      final image = img.Image(width: 200, height: 50, numChannels: channels);
+      img.fill(image,
+          color: channels == 1
+              ? img.ColorRgb8(255, 255, 255)
+              : img.ColorRgb8(255, 255, 255));
+      img.fillRect(image,
+          x1: 20,
+          y1: 15,
+          x2: 60,
+          y2: 35,
+          color: img.ColorRgb8(0, 0, 0));
+      return Uint8List.fromList(img.encodePng(image));
+    }
+
+    for (final channels in [1, 3]) {
+      test('$channels-channel: paper is 0, ink is 1', () {
+        final prepared = prepareImage(pagePng(channels));
+        // Top-left corner is paper.
+        expect(prepared.input[0], closeTo(0.0, 0.02));
+        // Middle of the black block (x ~40/200 of content width).
+        final contentWidth = (prepared.contentFraction * 512).round();
+        final inkX = (contentWidth * 40 / 200).round();
+        expect(prepared.input[24 * 512 + inkX], closeTo(1.0, 0.02));
+        // Whole input is mostly paper, so the mean stays low.
+        // The bug made the mean about 0.31 on the test page.
+        final mean =
+            prepared.input.reduce((a, b) => a + b) / prepared.input.length;
+        expect(mean, lessThan(0.10));
+      });
+    }
+  });
+
   group('flattenLogits guards', () {
     test('normal output flattens', () {
       final rows = flattenLogits([

@@ -42,29 +42,37 @@ compared with the correct text, so a wrong letter stays wrong.
 
 ## Model numbers (honest)
 
-Shipped model (v5, `app/assets/copycheck.onnx`):
+Shipped model (v9, `app/assets/copycheck.onnx`, 24 Dec 2026):
 
-- Synthetic line letter accuracy: **0.993**
-- IAM real handwriting letter accuracy: **0.410**
+- First model trained on real children's notebook lines (361 lines from
+  45 pages, page-wise train/test split, no names or faces; the photos
+  themselves are private and are not in this repo), mixed with synthetic
+  lines and IAM.
+- Held-out real children's lines letter accuracy: **0.211** locally
+  (0.236 in the training notebook). The previous shipped model (v5)
+  scored **0.038** on the same held-out lines, so v9 reads real
+  handwriting about 5.5x better, but it is still weak on joined cursive:
+  0 of 64 held-out lines were read exactly.
+- IAM real handwriting letter accuracy: **0.443**
   (IAM is adult cursive, harder and different from nursery print)
-- Hard synthetic set letter accuracy: **0.674**
+- Held-out synthetic simple-word letter accuracy: **0.994**
 - Built-in test page (6 lines: `apple mango`, `black duck`, `cet`,
   `12+5=17`, `school bag`, `red blue green`): **6/6 lines read exactly**
-  with the app's current preprocessing. Tilted (+3 degrees / -4 degrees)
-  and shadowed pages also read 6/6; a much smaller photo and very
-  light pencil read 5/6.
+  with the app's current preprocessing.
 
-Candidate model v6 (not shipped): IAM letter accuracy improved to
-**0.520** and synthetic to **0.994**, but on the test page it reads
-only **4/6** lines exactly (`biack duck`, `12+5=11`) where v5 reads
-6/6, so v5 stays in the app until a model is better on both.
+Earlier candidates (not shipped): v6 reached IAM **0.520** but read the
+test page 4/6; v7 reached **0.259** on held-out real lines but read the
+test page 4/6 (`btack duck`, `12+5=11`). v9 is the first model that
+keeps the test page at 6/6 while clearly improving real handwriting.
+More real notebook data is still the main need.
 
 ## Honest limits
 
 - English print letters, digits and simple maths only. No Hindi yet.
 - Real children's handwriting is messier than the training data.
-  The model still needs training on real nursery notebook photos
-  (with school permission, no names or faces) to reach full power.
+  Training has started on real notebook lines (see above), but a few
+  hundred lines is far from enough; thousands more real lines (with
+  school permission, no names or faces) are needed for full power.
 - Very light pencil, heavy shadow, strong tilt, or lines touching
   each other can still cause a wrong reading. Yellow "not sure"
   letters always need the teacher's eye.
@@ -76,6 +84,7 @@ only **4/6** lines exactly (`biack duck`, `12+5=11`) where v5 reads
 ## Folders
 
 - `app/` — Flutter mobile app (model in `app/assets/copycheck.onnx`)
-- `model/` — training notebooks (v5 shipped, v6 candidate)
+- `model/` — training notebooks (v9 shipped; real-data notebooks stay
+  private because they contain children's handwriting)
 - `data/` — synthetic handwriting data
 - `docs/` — project notes, data plan and permission letter

@@ -42,29 +42,33 @@ compared with the correct text, so a wrong letter stays wrong.
 
 ## Model numbers (honest)
 
-Shipped model (v9, `app/assets/copycheck.onnx`, 24 Dec 2026):
+Shipped model (v10, `app/assets/copycheck.onnx`, 27 Dec 2026):
 
-- First model trained on real children's notebook lines (361 lines from
-  45 pages, page-wise train/test split, no names or faces; the photos
-  themselves are private and are not in this repo), mixed with synthetic
-  lines and IAM.
-- Held-out real children's lines letter accuracy: **0.211** locally
-  (0.236 in the training notebook). The previous shipped model (v5)
-  scored **0.038** on the same held-out lines, so v9 reads real
-  handwriting about 5.5x better, but it is still weak on joined cursive:
-  0 of 64 held-out lines were read exactly.
-- IAM real handwriting letter accuracy: **0.443**
+- Trained on 1,336 labelled real children's notebook lines from
+  181 pages (953 clean + 383 uncertain; page-wise train/test split,
+  no names or faces; the photos themselves are private and are not
+  in this repo), mixed with synthetic lines and IAM. Most real lines
+  are one older child's English cursive, so the held-out number
+  measures same-child reading, not yet new-child reading.
+- Held-out real lines (136) letter accuracy: **0.265** in the
+  training notebook, **0.234** locally through the app's own Dart
+  preprocessing. The previous shipped model (v9) scored **0.239** /
+  **0.202** on the same held-out lines, so v10 is better, but still
+  weak on joined cursive: only 3 of 136 held-out lines were read
+  exactly locally.
+- IAM real handwriting letter accuracy: **0.442**
   (IAM is adult cursive, harder and different from nursery print)
 - Held-out synthetic simple-word letter accuracy: **0.994**
 - Built-in test page (6 lines: `apple mango`, `black duck`, `cet`,
   `12+5=17`, `school bag`, `red blue green`): **6/6 lines read exactly**
-  with the app's current preprocessing.
+  through the app's Dart preprocessing path, verified locally
+  before shipping.
 
-Earlier candidates (not shipped): v6 reached IAM **0.520** but read the
-test page 4/6; v7 reached **0.259** on held-out real lines but read the
-test page 4/6 (`btack duck`, `12+5=11`). v9 is the first model that
-keeps the test page at 6/6 while clearly improving real handwriting.
-More real notebook data is still the main need.
+Earlier candidates: v6 reached IAM **0.520** but read the test page
+4/6; v7 reached **0.290** on held-out real lines but read the test
+page 2/6; v9 (shipped 24 Dec) kept the test page at 6/6 with
+held-out real **0.211** locally on the first data batch. More real
+notebook data, from more children, is still the main need.
 
 ## Honest limits
 
@@ -84,7 +88,7 @@ More real notebook data is still the main need.
 ## Folders
 
 - `app/` — Flutter mobile app (model in `app/assets/copycheck.onnx`)
-- `model/` — training notebooks (v9 shipped; real-data notebooks stay
+- `model/` — training notebooks (v10 shipped; real-data notebooks stay
   private because they contain children's handwriting)
 - `data/` — synthetic handwriting data
 - `docs/` — project notes, data plan and permission letter

@@ -3,3 +3,4 @@ __pycache__/
 *.zip
 data/synthetic/*.png
 real-data/
+real-data2/

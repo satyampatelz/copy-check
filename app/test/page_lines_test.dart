@@ -247,6 +247,24 @@ void loop2Tests() {
     }
   });
 
+
+  test('tilted tight lines are one band each, not 2-3 lines', () {
+    // Regression 31 Dec: Sat phone screenshots showed bands
+    // holding 2-3 handwritten lines on a tilted page.
+    for (final angle in [5, -6, 8]) {
+      final page = colourPage(
+          rows: [0, 1, 2, 3, 4, 5], spacing: 56, blockHeight: 34, height: 560)
+        ..backgroundColor = img.ColorRgb8(255, 255, 255);
+      final tilted = img.copyRotate(page, angle: angle.toDouble());
+      final bands = findLineBands(tilted);
+      expect(bands.length, 6,
+          reason: 'angle $angle heights ${bands.map((b) => b.height).toList()}');
+      for (final b in bands) {
+        expect(b.height, lessThan(84), reason: 'angle $angle');
+      }
+    }
+  });
+
   test('more than 30 lines reports the true total', () {
     final page = colourPage(
         rows: [for (var i = 0; i < 35; i++) i], spacing: 70, height: 2600);

@@ -105,9 +105,11 @@ _Processed _processPage(img.Image image) {
   var mask = _inkMask(grey, w, h);
   _removeMarginColumns(grey, mask, w, h);
 
-  // Straighten a tilted photo (up to about 12 degrees; a
+  // Straighten a tilted photo (up to about 10 degrees; a
   // phone photo is often more than 6 degrees off). Only
   // when the tilt is clear, so straight pages stay untouched.
+  // Without this, one written line slopes across several
+  // ruled rows and every band holds 2-3 lines.
   final tilt = _estimateTilt(mask, w, h);
   if (tilt != 0) {
     grey = _rotateGrey(grey, w, h, -tilt);
@@ -242,16 +244,24 @@ void _removeMarginColumns(Uint8List grey, Uint8List mask, int w, int h) {
 double _estimateTilt(Uint8List mask, int w, int h) {
   final xs = <int>[];
   final ys = <int>[];
+  // Ignore a border frame: the dark table / page edge around
+  // the notebook is straight in the photo even when the page
+  // itself is tilted, and it used to fool this estimate.
+  final bx = (w * 0.03).round();
+  final by = (h * 0.03).round();
   var total = 0;
-  for (var i = 0; i < mask.length; i++) {
-    if (mask[i] == 1) total++;
+  for (var y = by; y < h - by; y++) {
+    final row = y * w;
+    for (var x = bx; x < w - bx; x++) {
+      if (mask[row + x] == 1) total++;
+    }
   }
   if (total < 2000) return 0;
-  final stride = max(1, total ~/ 20000);
+  final stride = max(1, total ~/ 30000);
   var seen = 0;
-  for (var y = 0; y < h; y++) {
+  for (var y = by; y < h - by; y++) {
     final row = y * w;
-    for (var x = 0; x < w; x++) {
+    for (var x = bx; x < w - bx; x++) {
       if (mask[row + x] == 1 && seen++ % stride == 0) {
         xs.add(x);
         ys.add(y);
@@ -279,16 +289,29 @@ double _estimateTilt(Uint8List mask, int w, int h) {
 
   var bestDeg = 0.0;
   var bestScore = -1.0;
-  for (var deg = -6.0; deg <= 6.01; deg += 0.5) {
+  for (var deg = -10.0; deg <= 10.01; deg += 0.5) {
     final sc = score(deg);
     if (sc > bestScore) {
       bestScore = sc;
       bestDeg = deg;
     }
   }
-  // Only straighten a clear tilt: at least 1 degree and a
-  // clearly sharper row profile than leaving it alone.
-  if (bestDeg.abs() < 1.0 || bestScore < score(0) * 1.15) return 0;
+  // Refine around the winner: half a degree of leftover tilt
+  // still moves a line by ~8px across a 900px page.
+  final coarse = bestDeg;
+  for (var deg = coarse - 0.5; deg <= coarse + 0.51; deg += 0.1) {
+    if (deg < -10 || deg > 10) continue;
+    final sc = score(deg);
+    if (sc > bestScore) {
+      bestScore = sc;
+      bestDeg = deg;
+    }
+  }
+  // Only straighten a clear tilt. The old bar (15% sharper)
+  // rejected real 2-5 degree tilts on ruled pages, and then
+  // every band held 2-3 lines. 3% sharper at >=0.7 degree
+  // was the measured sweet spot on real pages.
+  if (bestDeg.abs() < 0.7 || bestScore < score(0) * 1.03) return 0;
   return bestDeg;
 }
 
@@ -432,7 +455,13 @@ List<LineBand> _bandsFromMask(Uint8List maskIn, int w, int h) {
   // lines alone put in a row (a few pixels in every row of
   // the page): at 2-3 px they join the whole page into one
   // giant band and only 1-2 "lines" are read.
-  final minRowInk = max(6, (w * 0.009).round());
+  final minRowInk = max(8, (w * 0.012).round());
+  // Distance between two ruled lines on this page. Almost
+  // every decision below (join pieces? split a tall band?
+  // how much padding?) is measured against this, not against
+  // the bands themselves: when bands already hold 2-3 lines,
+  // their median height lies and nothing ever splits.
+  final pitch = _estimatePitch(rowInk, w);
   final bands = <List<int>>[]; // [top, bottom, inkPixels]
   y = 0;
   while (y < h) {
@@ -456,22 +485,18 @@ List<LineBand> _bandsFromMask(Uint8List maskIn, int w, int h) {
   if (bands.isEmpty) return [];
 
   // Join pieces of one written line: dots of i, matras and
-  // descenders can split a line into two bands. A small piece
-  // close to a line joins it, but two full lines close
-  // together (tight notebook ruling) stay separate.
-  final heights = [for (final b in bands) b[1] - b[0] + 1]..sort();
-  final medianHeight = heights[heights.length ~/ 2];
-  final joinGap = max(5, min(26, (medianHeight * 0.55).round()));
-  final smallGap = max(4, (medianHeight * 0.15).round());
+  // descenders can split a line into two bands. Only a small
+  // piece very close to a line joins it. The old rule joined
+  // across gaps of half a line height, which glued the next
+  // written line on as well (bands of 2-3 lines on the phone).
   final merged = <List<int>>[bands.first];
   for (final band in bands.skip(1)) {
     final last = merged.last;
     final gap = band[0] - last[1] - 1;
     final lastHeight = last[1] - last[0] + 1;
     final bandHeight = band[1] - band[0] + 1;
-    if (gap <= joinGap &&
-        (min(lastHeight, bandHeight) <= medianHeight * 0.6 ||
-            gap <= smallGap)) {
+    if (gap <= max(4, pitch * 0.14) &&
+        min(lastHeight, bandHeight) <= pitch * 0.5) {
       last[1] = band[1];
       last[2] += band[2];
     } else {
@@ -480,11 +505,12 @@ List<LineBand> _bandsFromMask(Uint8List maskIn, int w, int h) {
   }
 
   // Lines that touch each other form one tall band. Split a
-  // tall band at its weakest row (the valley between lines),
-  // again and again, until pieces are line-sized.
+  // band taller than about 1.35 ruled-line spacings at the
+  // weakest row near where the line boundary should be,
+  // again and again, until pieces are one line each.
   final pieces = <List<int>>[];
   for (final band in merged) {
-    for (final piece in _splitTall(band[0], band[1], rowInk, w, minRowInk)) {
+    for (final piece in _splitTall(band[0], band[1], rowInk, pitch)) {
       var ink = 0;
       for (var r = piece[0]; r <= piece[1]; r++) {
         ink += rowInk[r];
@@ -498,6 +524,11 @@ List<LineBand> _bandsFromMask(Uint8List maskIn, int w, int h) {
   for (final band in pieces) {
     final height = band[1] - band[0] + 1;
     if (height < 6 || band[2] < max(20, w * 0.008)) continue;
+    // A very thin, sparse band is a leftover ruled line or
+    // page edge, not writing (real lines are ~pitch tall and
+    // hold far more ink). Keep thin bands only when dense,
+    // like an underline-heavy short line.
+    if (height < pitch * 0.28 && band[2] < w * 0.05) continue;
     var left = w, right = -1;
     for (var r = band[0]; r <= band[1]; r++) {
       if (rowRight[r] >= 0 && rowInk[r] > 0) {
@@ -523,7 +554,10 @@ List<LineBand> _bandsFromMask(Uint8List maskIn, int w, int h) {
     while (right > left && colInk[right] < need) {
       right--;
     }
-    final padY = max(4, (height * 0.28).round());
+    // Modest padding: 28% of band height on both sides
+    // pulled the lines above and below into every strip, so
+    // even a correctly cut line showed 3 lines in the photo.
+    final padY = max(3, min((height * 0.22).round(), (pitch * 0.28).round()));
     final padX = max(8, ((right - left) * 0.03).round());
     result.add(
       LineBand(
@@ -591,46 +625,85 @@ void _removeLongRuns(Uint8List mask, int w, int h) {
   }
 }
 
-// Split [top, bottom] at weak valley rows while it is much
-// taller than one written line.
+// Distance between ruled lines, from the row-ink profile:
+// writing repeats every pitch rows, so the profile matches
+// itself best when shifted by one pitch (autocorrelation).
+// Falls back to a typical notebook spacing when the page has
+// too little writing to measure.
+int _estimatePitch(List<int> rowInk, int w) {
+  final h = rowInk.length;
+  final fallback = max(36, (w * 0.08).round());
+  if (h < 200) return fallback;
+  // Smooth a little so single dark rows do not dominate.
+  final smooth = List<double>.filled(h, 0);
+  for (var y = 0; y < h; y++) {
+    var sum = 0.0;
+    var n = 0;
+    for (var k = -2; k <= 2; k++) {
+      final yy = y + k;
+      if (yy >= 0 && yy < h) {
+        sum += rowInk[yy];
+        n++;
+      }
+    }
+    smooth[y] = sum / n;
+  }
+  final mean = smooth.reduce((a, b) => a + b) / h;
+  for (var y = 0; y < h; y++) {
+    smooth[y] -= mean;
+  }
+  final lo = max(28, (w * 0.05).round());
+  final hi = min(h ~/ 3, (w * 0.15).round());
+  if (hi <= lo) return fallback;
+  final scores = <int, double>{};
+  var best = -1e18;
+  for (var lag = lo; lag <= hi; lag++) {
+    var sum = 0.0;
+    for (var y = 0; y + lag < h; y++) {
+      sum += smooth[y] * smooth[y + lag];
+    }
+    scores[lag] = sum / (h - lag);
+    if (scores[lag]! > best) best = scores[lag]!;
+  }
+  if (best <= 0) return fallback;
+  // Smallest lag that is nearly as good as the best: twice
+  // the pitch also matches well, and picking it would make
+  // every band look one line tall again.
+  for (var lag = lo; lag <= hi; lag++) {
+    if (scores[lag]! >= best * 0.90) return lag;
+  }
+  return fallback;
+}
+
+// Split [top, bottom] into one piece per written line. A
+// band up to ~1.35 pitches tall is one line (ascenders and
+// descenders included). Taller bands hold 2+ lines: cut at
+// the weakest row near the expected boundary, then repeat.
 List<List<int>> _splitTall(
-    int top, int bottom, List<int> rowInk, int w, int minRowInk) {
+    int top, int bottom, List<int> rowInk, int pitch) {
   final height = bottom - top + 1;
-  if (height <= max(90, w * 0.10)) {
+  if (height <= pitch * 1.35) {
     return [
       [top, bottom]
     ];
   }
-  final inkRows = [
-    for (var r = top; r <= bottom; r++)
-      if (rowInk[r] > 0) rowInk[r]
-  ]..sort();
-  if (inkRows.isEmpty) {
+  final n = max(2, (height / pitch).round());
+  final target = top + height / n;
+  final lo = max(top + (pitch * 0.45).round(),
+      (target - pitch * 0.4).round());
+  final hi = min(bottom - (pitch * 0.45).round(),
+      (target + pitch * 0.4).round());
+  if (hi <= lo) {
     return [
       [top, bottom]
     ];
   }
-  final medianRowInk = inkRows[inkRows.length ~/ 2];
-  final lo = top + (height * 0.25).round();
-  final hi = top + (height * 0.75).round();
   var valley = lo;
   for (var r = lo; r <= hi; r++) {
     if (rowInk[r] < rowInk[valley]) valley = r;
   }
-  // A band several lines tall must split at its weakest row
-  // even when background/rules keep that row busy; otherwise
-  // a whole page stays one unreadable strip.
-  final mustSplit = height > max(200, w * 0.24);
-  if ((mustSplit ||
-          rowInk[valley] <= max(minRowInk * 2, medianRowInk * 0.18)) &&
-      valley - top >= 25 &&
-      bottom - valley >= 25) {
-    return [
-      ..._splitTall(top, valley - 1, rowInk, w, minRowInk),
-      ..._splitTall(valley + 1, bottom, rowInk, w, minRowInk),
-    ];
-  }
   return [
-    [top, bottom]
+    ..._splitTall(top, valley - 1, rowInk, pitch),
+    ..._splitTall(valley + 1, bottom, rowInk, pitch),
   ];
 }

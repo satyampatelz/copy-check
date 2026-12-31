@@ -38,7 +38,7 @@ class PageSplit {
 }
 
 // Split a whole page photo into line strips, top to bottom.
-PageSplit splitPage(Uint8List photoBytes, {int maxLines = 20}) {
+PageSplit splitPage(Uint8List photoBytes, {int maxLines = 30}) {
   var image = img.decodeImage(photoBytes);
   if (image == null) {
     throw Exception('This photo could not be opened. Try another photo.');
@@ -77,7 +77,7 @@ PageSplit splitPage(Uint8List photoBytes, {int maxLines = 20}) {
 // Top-level entry so reader.dart can run this with compute().
 PageSplit splitPageBytes(Uint8List photoBytes) => splitPage(photoBytes);
 
-List<PageLine> splitPageIntoLines(Uint8List photoBytes, {int maxLines = 20}) =>
+List<PageLine> splitPageIntoLines(Uint8List photoBytes, {int maxLines = 30}) =>
     splitPage(photoBytes, maxLines: maxLines).lines;
 
 // Find writing bands in a page image. Exported for tests.
@@ -113,7 +113,7 @@ _Processed _processPage(img.Image image) {
     grey = _rotateGrey(grey, w, h, -tilt);
     mask = _inkMask(grey, w, h);
     _removeMarginColumns(grey, mask, w, h);
-  }
+    }
 
   final bands = _bandsFromMask(mask, w, h);
 
@@ -279,7 +279,7 @@ double _estimateTilt(Uint8List mask, int w, int h) {
 
   var bestDeg = 0.0;
   var bestScore = -1.0;
-  for (var deg = -12.0; deg <= 12.01; deg += 0.5) {
+  for (var deg = -6.0; deg <= 6.01; deg += 0.5) {
     final sc = score(deg);
     if (sc > bestScore) {
       bestScore = sc;
@@ -383,7 +383,12 @@ Uint8List _flatten(Uint8List grey, int w, int h) {
   return out;
 }
 
-List<LineBand> _bandsFromMask(Uint8List mask, int w, int h) {
+List<LineBand> _bandsFromMask(Uint8List maskIn, int w, int h) {
+  // Work on a copy with printed rules / margin / background
+  // edges removed (see _removeLongRuns). The caller's mask
+  // stays whole for ruled-line fading in the strips.
+  final mask = Uint8List.fromList(maskIn);
+  _removeLongRuns(mask, w, h);
   // Ink pixels per row, and leftmost/rightmost ink per row.
   final rowInk = List<int>.filled(h, 0);
   final rowLeft = List<int>.filled(h, w);
@@ -423,7 +428,11 @@ List<LineBand> _bandsFromMask(Uint8List mask, int w, int h) {
   }
 
   // A row has writing if it holds more than a few ink pixels.
-  final minRowInk = max(2, (w * 0.002).round());
+  // The limit must stay above what printed vertical margin
+  // lines alone put in a row (a few pixels in every row of
+  // the page): at 2-3 px they join the whole page into one
+  // giant band and only 1-2 "lines" are read.
+  final minRowInk = max(6, (w * 0.009).round());
   final bands = <List<int>>[]; // [top, bottom, inkPixels]
   y = 0;
   while (y < h) {
@@ -528,6 +537,60 @@ List<LineBand> _bandsFromMask(Uint8List mask, int w, int h) {
   return result;
 }
 
+// Printed ruled lines, the vertical margin and dark
+// background around the page are long straight runs of ink.
+// On a tilted phone photo every single row crosses a ruled
+// line somewhere, so without this the whole page joins into
+// one giant band and only 1-2 "lines" are read. Letter
+// strokes are short runs, so clearing runs longer than a
+// word-width (across) or a few line-heights (down) keeps
+// the writing and removes the print/background.
+void _removeLongRuns(Uint8List mask, int w, int h) {
+  final maxRunX = max(60, (w * 0.16).round());
+  final maxRunY = max(90, (h * 0.10).round());
+  // Horizontal runs.
+  for (var y = 0; y < h; y++) {
+    final row = y * w;
+    var x = 0;
+    while (x < w) {
+      if (mask[row + x] == 0) {
+        x++;
+        continue;
+      }
+      var end = x;
+      while (end + 1 < w && mask[row + end + 1] == 1) {
+        end++;
+      }
+      if (end - x + 1 >= maxRunX) {
+        for (var c = x; c <= end; c++) {
+          mask[row + c] = 0;
+        }
+      }
+      x = end + 1;
+    }
+  }
+  // Vertical runs.
+  for (var x = 0; x < w; x++) {
+    var y = 0;
+    while (y < h) {
+      if (mask[y * w + x] == 0) {
+        y++;
+        continue;
+      }
+      var end = y;
+      while (end + 1 < h && mask[(end + 1) * w + x] == 1) {
+        end++;
+      }
+      if (end - y + 1 >= maxRunY) {
+        for (var r = y; r <= end; r++) {
+          mask[r * w + x] = 0;
+        }
+      }
+      y = end + 1;
+    }
+  }
+}
+
 // Split [top, bottom] at weak valley rows while it is much
 // taller than one written line.
 List<List<int>> _splitTall(
@@ -554,7 +617,12 @@ List<List<int>> _splitTall(
   for (var r = lo; r <= hi; r++) {
     if (rowInk[r] < rowInk[valley]) valley = r;
   }
-  if (rowInk[valley] <= max(minRowInk * 2, medianRowInk * 0.18) &&
+  // A band several lines tall must split at its weakest row
+  // even when background/rules keep that row busy; otherwise
+  // a whole page stays one unreadable strip.
+  final mustSplit = height > max(200, w * 0.24);
+  if ((mustSplit ||
+          rowInk[valley] <= max(minRowInk * 2, medianRowInk * 0.18)) &&
       valley - top >= 25 &&
       bottom - valley >= 25) {
     return [

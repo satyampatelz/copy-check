@@ -209,12 +209,50 @@ void loop2Tests() {
     }
   });
 
-  test('more than 20 lines reports the true total', () {
+  test('full tilted ruled page with margin gives every line', () {
+    // Regression: real phone photo of a full notebook page
+    // gave 1-2 giant bands. Tilted rules + vertical margin
+    // put ink in every row and joined the whole page.
+    final page = img.Image(width: 900, height: 1500);
+    img.fill(page, color: img.ColorRgb8(60, 60, 60)); // dark table
+    img.fillRect(page,
+        x1: 40, y1: 40, x2: 860, y2: 1400, color: img.ColorRgb8(255, 255, 255));
+    // Vertical margin lines.
+    for (final x in [130, 136]) {
+      img.fillRect(page,
+          x1: x, y1: 40, x2: x + 2, y2: 1400, color: img.ColorRgb8(90, 90, 90));
+    }
+    // Ruled lines + writing blocks, 14 written lines.
+    for (var row = 0; row < 20; row++) {
+      final base = 140 + row * 62;
+      img.fillRect(page,
+          x1: 40, y1: base, x2: 860, y2: base + 2,
+          color: img.ColorRgb8(90, 110, 180));
+      if (row < 14) {
+        for (var word = 0; word < 4; word++) {
+          final x = 170 + word * 160;
+          img.fillRect(page,
+              x1: x, y1: base - 34, x2: x + 100, y2: base - 5,
+              color: img.ColorRgb8(20, 20, 100));
+        }
+      }
+    }
+    page.backgroundColor = img.ColorRgb8(60, 60, 60);
+    final tilted = img.copyRotate(page, angle: 2.5);
+    final bands = findLineBands(tilted);
+    expect(bands.length, greaterThanOrEqualTo(12),
+        reason: 'bands: ${bands.map((b) => b.height).toList()}');
+    for (final b in bands) {
+      expect(b.height, lessThan(400), reason: 'giant band $b');
+    }
+  });
+
+  test('more than 30 lines reports the true total', () {
     final page = colourPage(
-        rows: [for (var i = 0; i < 25; i++) i], spacing: 70, height: 1900);
+        rows: [for (var i = 0; i < 35; i++) i], spacing: 70, height: 2600);
     final split = splitPage(img.encodePng(page));
-    expect(split.lines.length, 20);
-    expect(split.totalFound, 25);
+    expect(split.lines.length, 30);
+    expect(split.totalFound, 35);
     expect(split.truncated, isTrue);
   });
 }
